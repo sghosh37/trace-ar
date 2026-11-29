@@ -53,6 +53,9 @@
   .list .warn { color:#ffb347; } .list .error { color:#ff7d7d; } .list .ev { color:#8fd0ff; }
   .list .tm { color:#777; margin-right:8px; }
   .note { color:var(--muted); font-size:14px; line-height:1.5; }
+  button.micon { background:#1f6b35; border-color:#2c8a49; }
+  .meter { height:8px; background:#0b0b0b; border:1px solid #2c2c2c; border-radius:4px; overflow:hidden; }
+  .meter i { display:block; height:100%; width:0; background:#3ecf6e; transition:width .08s; }
 </style>
 <script type="importmap">
 { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
@@ -117,6 +120,20 @@
       </section>
 
       <section class="card">
+        <h2 style="font-size:18px">Voice</h2>
+        <div class="row" style="margin-top:0">
+          <button id="bMic" disabled>Turn on your mic</button>
+          <span class="note" id="hsMic">Headset mic: off</span>
+        </div>
+        <div class="ctl">
+          <span>You</span><div class="meter" style="grid-column:span 2"><i id="lvMe"></i></div>
+          <span>Headset</span><div class="meter" style="grid-column:span 2"><i id="lvHs"></i></div>
+          <span>Volume</span><input type="range" id="vol" min="0" max="100" step="1" value="90"><output id="volO">90%</output>
+        </div>
+        <p class="note" style="margin:8px 0 0">Your voice plays through the headset's speakers. The headset's mic starts muted; the wearer turns it on with <b>Mic</b> on their panel. Headphones on your side avoid echo.</p>
+      </section>
+
+      <section class="card">
         <h2 style="font-size:18px">Overlay alignment</h2>
         <p class="note" style="margin:0">The overlay is redrawn from the headset's position, so it sits a little off the camera image. Nudge it here; the settings are kept in this browser.</p>
         <div class="ctl">
@@ -138,7 +155,7 @@
     </aside>
   </div>
 </main>
-<footer class="foot">Debug share is view-only: the helper can't change anything on the headset. The headset shows a red <b>Debug share</b> strip on its panel the whole time it is sending. · <a href="https://github.com/sghosh37/trace-ar">Source</a></footer>
+<footer class="foot">Debug share is view-only: the helper can't change anything on the headset (you can talk to the wearer with Voice). The headset shows a red <b>Debug share</b> strip on its panel the whole time it is sending. · <a href="https://github.com/sghosh37/trace-ar">Source</a></footer>
 
 <script type="module">
 import * as THREE from 'three';
@@ -304,6 +321,7 @@ function drawState() {
     ['Calibrate', s.calib ? `${s.calib.kind === 'v' ? 'wall' : 'desk'} · ${s.calib.points} point(s)${s.calib.plane ? ' · plane ready' : ''}` : '—'],
     ['Controller offset', s.deskOffsetMm + ' mm'],
     ['Frame rate', s.fps + ' fps'],
+    ['Voice', 'headset mic ' + (s.mic ? 'on' : 'off') + (s.hearing > 0.02 ? ' · hearing you' : '')],
     ['Panel', s.panelVisible ? 'shown' : 'hidden'],
     ['Inputs', (s.inputs || []).join(', ') || '—'],
     ['Camera', hello && hello.cam ? `${hello.cam.label} · ${hello.cam.settings.width || '?'}×${hello.cam.settings.height || '?'} @${Math.round(hello.cam.settings.frameRate || 0)}` : 'not sent'],
@@ -342,6 +360,7 @@ function connect() {
   if (!window.Peer) { setConn('bad', 'Couldn’t load PeerJS — check your internet connection'); return; }
   disconnect(true);
   endReason = '';
+  try { ensureAudio(); if (actx.state === 'suspended') actx.resume(); } catch {}
   setConn('wait', 'Connecting…');
   $('bConnect').disabled = true; $('bDisconnect').disabled = false;
   peer = new window.Peer({ debug: 0 });
@@ -353,8 +372,17 @@ function connect() {
     conn.on('error', (e) => setConn('bad', 'Connection error: ' + e.type));
   });
   peer.on('call', (c) => {
-    call = c; c.answer();
-    c.on('stream', (st) => { $('vid').srcObject = st; $('empty').style.display = 'none'; });
+    call = c;
+    c.answer(silent ? new MediaStream([silent]) : undefined);
+    c.on('stream', (st) => {
+      const v = $('vid');
+      if (v.srcObject !== st) v.srcObject = st;
+      v.muted = false; v.volume = +$('vol').value / 100; v.play().catch(() => {});
+      if (st.getVideoTracks().length) $('empty').style.display = 'none';
+      if (st.getAudioTracks().length && actx && !anHs) { try { anHs = meterFor(st); } catch {} }
+      $('bMic').disabled = false;
+      if (mic) sendAudio(mic);
+    });
   });
   peer.on('error', (e) => {
     setConn('bad', e.type === 'peer-unavailable' ? 'No headset with that code is sharing right now' : 'Connection error: ' + e.type);
@@ -385,6 +413,7 @@ function onData(d) {
 }
 function cleanup() {
   $('bConnect').disabled = false; $('bDisconnect').disabled = true;
+  stopVoice();
   try { call && call.close(); } catch {}
   call = null;
 }
@@ -393,7 +422,8 @@ function disconnect(silent) {
   try { call && call.close(); } catch {}
   try { peer && peer.destroy(); } catch {}
   peer = conn = call = null;
-  $('vid').srcObject = null; $('empty').style.display = ''; $('empty').textContent = 'Not connected';
+  $('vid').srcObject = null; $('vid').muted = true; $('empty').style.display = ''; $('empty').textContent = 'Not connected';
+  stopVoice();
   buf.length = 0; last = null;
   if (!silent) setConn('', 'Not connected');
   cleanup();
@@ -403,6 +433,60 @@ $('bDisconnect').onclick = () => disconnect(false);
 for (const id of ['code', 'pin']) $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') connect(); });
 const qs = new URLSearchParams(location.search);
 if (qs.get('code')) $('code').value = qs.get('code');
+
+// ---------- voice ----------
+// We answer the headset's call with a silent placeholder track; the real mic replaces it when turned on.
+let actx = null, silent = null, mic = null, anMe = null, anHs = null;
+const lvBuf = new Float32Array(512);
+function ensureAudio() {
+  if (actx) return;
+  actx = new (window.AudioContext || window.webkitAudioContext)();
+  silent = actx.createMediaStreamDestination().stream.getAudioTracks()[0];
+}
+function level(an) {
+  if (!an) return 0;
+  an.getFloatTimeDomainData(lvBuf);
+  let s = 0; for (const v of lvBuf) s += v * v;
+  return Math.sqrt(s / lvBuf.length);
+}
+function meterFor(stream) {
+  const an = actx.createAnalyser(); an.fftSize = 512;
+  actx.createMediaStreamSource(stream).connect(an);
+  return an;
+}
+function sendAudio(track) {
+  const pc = call && call.peerConnection;
+  if (!pc || !track) return;
+  const snd = pc.getSenders().find((x) => x.track && x.track.kind === 'audio') || pc.getSenders().find((x) => !x.track);
+  if (snd) snd.replaceTrack(track).catch((e) => console.warn('mic switch failed', e));
+}
+async function toggleMyMic() {
+  if (mic) {
+    sendAudio(silent); mic.stop(); mic = null; anMe = null;
+    $('bMic').textContent = 'Turn on your mic'; $('bMic').classList.remove('micon');
+    return;
+  }
+  try {
+    const st = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+    mic = st.getAudioTracks()[0];
+    anMe = meterFor(st);
+    sendAudio(mic);
+    $('bMic').textContent = 'Mute your mic'; $('bMic').classList.add('micon');
+  } catch (e) { setConn('bad', 'Your microphone is blocked: ' + e.message); }
+}
+$('bMic').onclick = toggleMyMic;
+$('vol').addEventListener('input', () => { $('vid').volume = +$('vol').value / 100; $('volO').textContent = $('vol').value + '%'; });
+setInterval(() => {
+  $('lvMe').style.width = Math.min(100, level(anMe) * 400) + '%';
+  $('lvHs').style.width = Math.min(100, level(anHs) * 400) + '%';
+  if (last) $('hsMic').textContent = 'Headset mic: ' + (last.mic ? 'on' : 'off');
+}, 100);
+function stopVoice() {
+  if (mic) { mic.stop(); mic = null; }
+  anMe = anHs = null;
+  $('bMic').textContent = 'Turn on your mic'; $('bMic').classList.remove('micon'); $('bMic').disabled = true;
+  $('hsMic').textContent = 'Headset mic: off';
+}
 
 // ---------- snapshot, recording, debug pack ----------
 function composite(w, h) {

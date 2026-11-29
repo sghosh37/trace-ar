@@ -112,7 +112,8 @@ const DBG_LOG_MAX = 400, DBG_EV_MAX = 300;
 function dbgPush(list, max, item) { list.push(item); if (list.length > max) list.shift(); dbgSend && dbgSend(item.kind ? { type: 'ev', ...item } : { type: 'log', ...item }); }
 let dbgSend = null;
 const DBG = { on: false, starting: false, peer: null, code: '', pin: '', stream: null, cam: null,   // Debug share state
-  conns: new Set(), viewers: 0, msg: '', lastSend: 0, sentSurf: null, sentImg: null, fps: 0, token: 0 };
+  conns: new Set(), viewers: 0, msg: '', lastSend: 0, sentSurf: null, sentImg: null, fps: 0, token: 0,
+  actx: null, silent: null, out: null, mic: null, micOn: false, micBusy: false, helperTalking: false, talkUntil: 0, lastLevel: 0 };
 for (const level of ['log', 'info', 'warn', 'error']) {
   const orig = console[level].bind(console);
   console[level] = (...a) => {
@@ -938,10 +939,14 @@ const BTN_PICK = [];
 const LOCK_BTN = BTN_MAP.find((b) => b.id === 'lock');   // wider while locked ("Hold to unlock")
 // per-tool visibility in the scan panel
 const SCAN_ONLY = { room: ['detect'], undo: ['lasso', 'sweep', 'flat'], clear: ['lasso', 'sweep', 'flat'], done: ['lasso', 'sweep', 'flat'] };
-const buttons = () => (mode === 'scan' ? BTN_SCAN.filter((b) => !SCAN_ONLY[b.id] || SCAN_ONLY[b.id].includes(scanTool))
-                     : mode === 'pick' ? BTN_PICK
-                     : mode === 'calib' ? BTN_CAL
-                     : (LOCK_BTN.w = locked ? 230 : 180, BTN_MAP).filter((b) => locked ? !['reset', 'lay', 'rescan', 'calib'].includes(b.id) : b.id !== 'calib2'));
+const MIC_BTN = { id: 'mic', label: 'Mic', x: 600, y: 564, w: 148, h: 32, kind: 'tap', group: 'always' };   // Debug share voice
+const buttons = () => {
+  const l = mode === 'scan' ? BTN_SCAN.filter((b) => !SCAN_ONLY[b.id] || SCAN_ONLY[b.id].includes(scanTool))
+          : mode === 'pick' ? BTN_PICK
+          : mode === 'calib' ? BTN_CAL
+          : (LOCK_BTN.w = locked ? 230 : 180, BTN_MAP).filter((b) => locked ? !['reset', 'lay', 'rescan', 'calib'].includes(b.id) : b.id !== 'calib2');
+  return DBG.on ? [...l, MIC_BTN] : l;
+};
 
 function btnEnabled(b) {
   if (b.group === 'always') return true;
@@ -1047,7 +1052,7 @@ let panelKey = '';
 function drawPanel() {
   const hovered = new Set([...hoverBtn.values()].filter(Boolean));
   const pressedIds = new Set([...activeBtn.values()].map((a) => a.btn.id));
-  const key = [DBG.on, DBG.starting, DBG.code, DBG.viewers, DBG.msg, mode, calib ? [calib.kind, calib.pts.length, !!calib.plane, calib.msg].join() : '', Math.round(deskOffset * 1000), !!resumeFind, spotMsgUntil > performance.now() ? spotMsg : '', wakeNote && performance.now() - wakeNote < 15000, fineNudge.x, fineNudge.y, blinkRate, blinkOn, flashWarnUntil > performance.now(), blinkTrialUntil > performance.now() ? Math.floor(performance.now() / 80) : 0, Math.round(unlockHold * 20), Math.round(heightOffset * 1000), detObjs.size, detHover ? detHover.entry.label : '', detMsg, detAvailable, lassoEdit, !!lastLasso, freeMode, freeMode && layIsFlat(), steadyLevel, scanPts.length, scanTool, lassoPts.length, lassoClosed, !!sampling, sampling ? sampling.got : 0, snapNow, imgUniforms.opacity.value.toFixed(2), locked, grabMode, !!grab,
+  const key = [DBG.on, DBG.starting, DBG.code, DBG.viewers, DBG.msg, DBG.micOn, DBG.micBusy, DBG.helperTalking, mode, calib ? [calib.kind, calib.pts.length, !!calib.plane, calib.msg].join() : '', Math.round(deskOffset * 1000), !!resumeFind, spotMsgUntil > performance.now() ? spotMsg : '', wakeNote && performance.now() - wakeNote < 15000, fineNudge.x, fineNudge.y, blinkRate, blinkOn, flashWarnUntil > performance.now(), blinkTrialUntil > performance.now() ? Math.floor(performance.now() / 80) : 0, Math.round(unlockHold * 20), Math.round(heightOffset * 1000), detObjs.size, detHover ? detHover.entry.label : '', detMsg, detAvailable, lassoEdit, !!lastLasso, freeMode, freeMode && layIsFlat(), steadyLevel, scanPts.length, scanTool, lassoPts.length, lassoClosed, !!sampling, sampling ? sampling.got : 0, snapNow, imgUniforms.opacity.value.toFixed(2), locked, grabMode, !!grab,
     thumbRev, galleryPage, img.name, gallery.length,
     [...hovered].map((b) => b.id).join(), [...pressedIds].join()].join('|');
   if (key === panelKey) return;
@@ -1226,6 +1231,7 @@ function drawPanel() {
     if (b.id === 'grab' && grabMode && !hov) bg = '#1f4f6b';
     if (b.id === 'quit') bg = hov ? '#8a2b2b' : '#5c1f1f';
     if (b.id === 'share' && (DBG.on || DBG.starting)) bg = hov ? '#a33' : '#8a1f1f';
+    if (b.id === 'mic') bg = DBG.micOn ? (hov ? '#2c8a49' : '#1f6b35') : (hov ? '#4a5060' : '#3a3f4a');
     if (en && pressedIds.has(b.id)) bg = '#4fa3ff';
     if (b.group === 'tile') {
       const it = galleryItem(+b.id.slice(4));
@@ -1246,7 +1252,7 @@ function drawPanel() {
     ctx.fillStyle = bg;
     roundRect(b.x, b.y, b.w, b.h, 14); ctx.fill();
     ctx.fillStyle = en ? '#fff' : '#555';
-    let fs = b.label.length <= 1 ? 52 : 30;
+    let fs = b.label.length <= 1 ? 52 : b.id === 'mic' ? 22 : 30;
     ctx.font = 'bold ' + fs + 'px system-ui, sans-serif';
     if (b.id === 'lock' && locked && unlockHold > 0) {   // hold progress
       ctx.fillStyle = '#c9a227';
@@ -1260,6 +1266,7 @@ function drawPanel() {
                 : b.id === 'rescan' ? (freeMode ? 'Surface…' : lastLasso ? 'Edit shape' : 'Rescan')
                 : b.id === 'lay' ? (layIsFlat() ? 'Stand up' : 'Lay flat')
                 : b.id === 'share' ? (DBG.on || DBG.starting ? 'Stop share' : 'Debug share')
+                : b.id === 'mic' ? (DBG.micBusy ? 'Mic…' : DBG.micOn ? 'Mic on' : 'Mic off')
                 : b.label;
     while (fs > 16 && ctx.measureText(label).width > b.w - 14) { fs -= 2; ctx.font = 'bold ' + fs + 'px system-ui, sans-serif'; }
     ctx.fillText(label, b.x + b.w / 2, b.y + b.h / 2 + 2);
@@ -1267,17 +1274,24 @@ function drawPanel() {
   // bottom strip: Debug share status (always visible while sharing, so the camera is never sent unnoticed)
   if (DBG.on || DBG.starting || DBG.msg) {
     ctx.textAlign = 'left';
-    ctx.font = 'bold 24px system-ui, sans-serif';
+    ctx.font = 'bold 22px system-ui, sans-serif';
     let x = 24;
     if (DBG.on) {
       ctx.fillStyle = '#ff4d4d';
-      ctx.beginPath(); ctx.arc(x + 8, 578, 9, 0, Math.PI * 2); ctx.fill();
-      x += 28;
+      ctx.beginPath(); ctx.arc(x + 8, 580, 9, 0, Math.PI * 2); ctx.fill();
+      x += 26;
       ctx.fillStyle = '#fff';
-      const t = `Debug share   Code ${DBG.code}   PIN ${DBG.pin}   ·   ${DBG.viewers} ${DBG.viewers === 1 ? 'viewer' : 'viewers'}`;
-      ctx.fillText(t, x, 579);
-      x += ctx.measureText(t).width + 16;
-      if (DBG.msg) { ctx.fillStyle = '#ffb347'; ctx.font = '20px system-ui, sans-serif'; ctx.fillText(DBG.msg, x, 579); }
+      const t = `Code ${DBG.code}  PIN ${DBG.pin}  ·  ${DBG.viewers} ${DBG.viewers === 1 ? 'viewer' : 'viewers'}`;
+      ctx.fillText(t, x, 581);
+      x += ctx.measureText(t).width + 14;
+      ctx.font = '20px system-ui, sans-serif';
+      const extra = DBG.msg ? [DBG.msg, '#ffb347'] : DBG.helperTalking ? ['helper speaking', '#4fd18a'] : null;
+      if (extra && x < 580) {
+        let t2 = extra[0];
+        while (t2.length > 3 && ctx.measureText(t2).width > 586 - x) t2 = t2.slice(0, -2);
+        if (t2 !== extra[0]) t2 = t2.slice(0, -1) + '…';
+        ctx.fillStyle = extra[1]; ctx.fillText(t2, x, 581);
+      }
     } else {
       ctx.fillStyle = DBG.starting ? '#ddd' : '#ffb347';
       ctx.fillText(DBG.starting ? 'Debug share: starting…' : DBG.msg, x, 579);
@@ -1847,6 +1861,7 @@ function pressButton(b, src) {
     case 'image': openPicker(); break;
     case 'hide': setPanelHidden(true); break;
     case 'share': if (DBG.on || DBG.starting) stopShare('Debug share stopped'); else startShare(); break;
+    case 'mic': toggleMic(); break;
     case 'show': setPanelHidden(false); break;
     case 'steady':
       steadyLevel = (steadyLevel + 1) % STEADY.length;
@@ -2005,6 +2020,11 @@ function startShare() {
   if (DBG.on || DBG.starting) return;
   DBG.starting = true; DBG.msg = ''; DBG.viewers = 0;
   const token = ++DBG.token;
+  // voice: a silent placeholder track goes out from the start; the real mic replaces it only when Mic is pressed
+  try {
+    DBG.actx = new (window.AudioContext || window.webkitAudioContext)();
+    DBG.silent = DBG.actx.createMediaStreamDestination().stream.getAudioTracks()[0];
+  } catch { DBG.actx = null; DBG.silent = null; }
   // ask for the camera right away, inside the button press (counts as the user's gesture)
   const camP = navigator.mediaDevices && navigator.mediaDevices.getUserMedia ? openHeadsetCamera() : Promise.reject(new Error('no camera API'));
   Promise.allSettled([camP, loadPeerJS()]).then(([cam, lib]) => {
@@ -2018,6 +2038,7 @@ function startShare() {
       DBG.stream = null; DBG.cam = null;
       console.warn('Debug share: camera not available —', cam.reason && cam.reason.message);
     }
+    DBG.out = new MediaStream([...(DBG.stream ? DBG.stream.getVideoTracks() : []), ...(DBG.silent ? [DBG.silent] : [])]);
     openPeer(token, 0);
   });
 }
@@ -2052,7 +2073,12 @@ function openPeer(token, tries) {
       DBG.conns.add(conn); DBG.viewers = DBG.conns.size;
       DBG.msg = DBG.stream ? '' : 'camera blocked: data only';
       sendHello(conn);
-      if (DBG.stream) { try { conn.call = peer.call(conn.peer, DBG.stream); } catch (err) { console.warn('call failed', err); } }
+      if (DBG.out && DBG.out.getTracks().length) {
+        try {
+          conn.call = peer.call(conn.peer, DBG.out);
+          conn.call.on('stream', (rs) => { hearHelper(conn, rs); setOutAudio(); });
+        } catch (err) { console.warn('call failed', err); }
+      }
       dbgEvent('viewer', 'Viewer connected');
       pulseAll(0.3, 60);
     });
@@ -2060,6 +2086,7 @@ function openPeer(token, tries) {
       if (!DBG.conns.delete(conn)) return;
       DBG.viewers = DBG.conns.size;
       try { conn.call && conn.call.close(); } catch {}
+      stopHearing(conn);
       dbgEvent('viewer', 'Viewer left');
     };
     conn.on('close', drop); conn.on('error', drop);
@@ -2067,8 +2094,11 @@ function openPeer(token, tries) {
 }
 function stopShare(msg = '') {
   DBG.token++;
-  for (const c of DBG.conns) { try { c.send({ type: 'bye' }); c.call && c.call.close(); c.close(); } catch {} }
+  for (const c of DBG.conns) { try { c.send({ type: 'bye' }); c.call && c.call.close(); c.close(); } catch {} stopHearing(c); }
   DBG.conns.clear(); DBG.viewers = 0;
+  if (DBG.mic) DBG.mic.stop();
+  if (DBG.actx) DBG.actx.close().catch(() => {});
+  DBG.mic = null; DBG.micOn = false; DBG.micBusy = false; DBG.actx = null; DBG.silent = null; DBG.out = null; DBG.helperTalking = false;
   if (DBG.peer) { try { DBG.peer.destroy(); } catch {} }
   if (DBG.stream) DBG.stream.getTracks().forEach((t) => t.stop());
   if (DBG.on) dbgEvent('share', 'Debug share stopped');
@@ -2076,6 +2106,69 @@ function stopShare(msg = '') {
   DBG.sentSurf = null; DBG.sentImg = null;
   DBG.msg = msg;
   if (msg) setTimeout(() => { if (!DBG.on && DBG.msg === msg) DBG.msg = ''; }, 6000);
+}
+// ---- Debug share voice ----
+// the audio sender of each viewer's call gets the mic (Mic on) or the silent track (Mic off); no renegotiation
+function setOutAudio() {
+  const track = DBG.micOn && DBG.mic ? DBG.mic : DBG.silent;
+  if (!track) return;
+  for (const c of DBG.conns) {
+    const pc = c.call && c.call.peerConnection;
+    if (!pc) continue;
+    const snd = pc.getSenders().find((s) => s.track && s.track.kind === 'audio') || pc.getSenders().find((s) => !s.track);
+    if (snd && snd.track !== track) snd.replaceTrack(track).catch((e) => console.warn('mic switch failed', e));
+  }
+}
+function toggleMic() {
+  if (!DBG.on || DBG.micBusy) return;
+  if (DBG.micOn) {                         // mute: back to silence, and release the mic entirely
+    DBG.micOn = false; setOutAudio();
+    if (DBG.mic) { DBG.mic.stop(); DBG.mic = null; }
+    dbgEvent('call', 'Headset mic off');
+    return;
+  }
+  DBG.micBusy = true;
+  navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false })
+    .then((st) => {
+      DBG.micBusy = false;
+      if (!DBG.on) { st.getTracks().forEach((t) => t.stop()); return; }
+      DBG.mic = st.getAudioTracks()[0]; DBG.micOn = true; setOutAudio();
+      dbgEvent('call', 'Headset mic on');
+    })
+    .catch((e) => { DBG.micBusy = false; DBG.msg = 'mic blocked'; console.warn('Debug share: mic not available —', e.message); });
+}
+// the helper's voice: played through the headset speakers; a level meter shows "helper speaking"
+function hearHelper(conn, rs) {
+  if (!rs.getAudioTracks().length) return;
+  if (!conn.audio) { conn.audio = new Audio(); conn.audio.autoplay = true; }
+  if (conn.audio.srcObject !== rs) {
+    conn.audio.srcObject = rs;
+    conn.audio.play().catch((e) => console.warn('helper audio blocked', e.message));
+    if (DBG.actx) {
+      try {
+        if (DBG.actx.state === 'suspended') DBG.actx.resume().catch(() => {});
+        const an = DBG.actx.createAnalyser(); an.fftSize = 512;
+        DBG.actx.createMediaStreamSource(rs).connect(an);
+        conn.an = an; conn.buf = new Float32Array(an.fftSize);
+      } catch {}
+    }
+  }
+}
+function stopHearing(conn) {
+  if (conn.audio) { conn.audio.pause(); conn.audio.srcObject = null; conn.audio = null; }
+  conn.an = null;
+}
+function updateTalking(now) {
+  let lvl = 0;
+  for (const c of DBG.conns) {
+    if (!c.an) continue;
+    c.an.getFloatTimeDomainData(c.buf);
+    let s = 0; for (const v of c.buf) s += v * v;
+    lvl = Math.max(lvl, Math.sqrt(s / c.buf.length));
+  }
+  DBG.lastLevel = lvl;
+  if (lvl > 0.02) DBG.talkUntil = now + 500;
+  DBG.helperTalking = now < DBG.talkUntil;
 }
 function pulseAll(v, ms) { if (session) for (const s of session.inputSources) pulse(s, v, ms); }
 dbgSend = (m) => { for (const c of DBG.conns) { try { c.send(m); } catch {} } };
@@ -2103,6 +2196,7 @@ function dbgTick(frame, ref, viewer, dt) {
   if (dt > 0) DBG.fps += (1 / dt - DBG.fps) * 0.05;
   if (!DBG.on || !DBG.conns.size) return;
   const now = performance.now();
+  if (now - DBG.lastSend >= 33) updateTalking(now);
   if (currentSurf && DBG.sentSurf !== currentSurf) {
     DBG.sentSurf = currentSurf;
     // plain ArrayBuffers: they survive the data channel's binary packing unchanged
@@ -2127,6 +2221,7 @@ function dbgTick(frame, ref, viewer, dt) {
     widthCm: Math.round(widthM * scaleFactor * 1000) / 10, imgName: img.name, fps: Math.round(DBG.fps),
     calib: calib ? { kind: calib.kind, points: calib.pts.length, plane: calib.plane ? { c: calib.plane.c.toArray(), n: calib.plane.n.toArray() } : null } : null,
     deskOffsetMm: Math.round(deskOffset * 1000), panelVisible: panel.visible,
+    mic: DBG.micOn, hearing: Math.round(DBG.lastLevel * 1000) / 1000,
     inputs: session ? [...session.inputSources].map((s) => (s.handedness || '?') + (s.hand ? ':hand' : ':ctrl')) : [],
   });
 }

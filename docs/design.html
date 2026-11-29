@@ -422,7 +422,7 @@ sequenceDiagram
     <tr><td class="num">3</td><td>Size − · Size + · Turn left · Turn right</td><td>Shown but disabled</td></tr>
     <tr><td class="num">4</td><td>Lock · Reset · Lay flat (floating only) · Calibrate (flat surfaces) · Rescan / Edit shape / Surface…</td><td>Hold to unlock · Calibrate desk</td></tr>
     <tr><td class="num">5</td><td colspan="2">Grab: On/Off · Image · Debug share / Stop share · Hide · Quit (Image is disabled while locked). In Step 1: Image · Steady · Debug share · Hide · Quit</td></tr>
-    <tr><td class="num">strip</td><td colspan="2">While sharing: red dot · Code · PIN · number of viewers (section 14)</td></tr>
+    <tr><td class="num">strip</td><td colspan="2">While sharing: red dot · Code · PIN · number of viewers · "helper speaking" · <b>Mic on / Mic off</b> (section 14)</td></tr>
   </table></div>
   <h3>Panel layout in Calibrate</h3>
   <div class="tbl"><table>
@@ -452,7 +452,8 @@ sequenceDiagram
     H-->>V: denied, closed
   else PIN ok
     H-->>V: hello (browser, camera, log and timeline so far)
-    H-->>V: camera video call
+    H-->>V: call: camera video + voice (silent until Mic on)
+    V-->>H: answer: voice (silent until the helper's mic is on)
     H-->>V: surface mesh, image (once each)
     loop about 30 times a second
       H-->>V: head pose, surface pose, image settings, mode, lock, tracking
@@ -473,6 +474,7 @@ sequenceDiagram
     <tr><th>Message</th><th>When</th><th>Contents</th></tr>
     <tr><td><code>hello</code></td><td>On connect</td><td>Browser, URL, camera label and settings, the last 400 log lines and 300 events</td></tr>
     <tr><td>video</td><td>Continuous</td><td>The headset camera</td></tr>
+    <tr><td>voice</td><td>Continuous, both ways</td><td>The headset mic when <b>Mic on</b>, otherwise a silent track; the helper's mic the same way</td></tr>
     <tr><td><code>surf</code></td><td>When the surface changes</td><td>Mesh positions, projector coordinates and triangles</td></tr>
     <tr><td><code>img</code></td><td>When the image changes</td><td>The image as JPEG, at most 1024 px</td></tr>
     <tr><td><code>s</code></td><td>~30 / s</td><td>Head and eye pose, surface pose, image centre / turn / size / opacity / blink / height, mode, lock, anchor, tracking, calibration, frame rate, inputs</td></tr>
@@ -486,9 +488,18 @@ sequenceDiagram
     <li><b>Snapshot</b> (PNG of video plus overlay), <b>Record</b> (WebM) and <b>Download debug pack</b> (JSON: headset info, last state, timeline, log, alignment).</li>
     <li><b>View-only:</b> the viewer can't change anything on the headset. Remote control is planned as a later step.</li>
   </ul>
+  <h3>Voice call</h3>
+  <ul>
+    <li><b>Both ways, built into the same connection.</b> The headset's call carries its camera plus an audio track; the viewer answers with its own audio track. Each side starts with a <b>silent placeholder</b> track (from an <code>AudioContext</code>), and turning a mic on swaps the real microphone into the same sender with <code>replaceTrack</code>, so the connection never has to be renegotiated and no microphone is asked for until someone wants to talk.</li>
+    <li><b>Headset:</b> a <b>Mic</b> button sits at the right of the red strip (on every panel while sharing). It starts <b>off</b>; the first press asks the Quest for microphone permission. <b>Mic off</b> releases the microphone completely. The helper's voice plays through the Quest's speakers, and a level meter shows <i>helper speaking</i> in the strip.</li>
+    <li><b>Viewer:</b> a <b>Voice</b> card with <b>Turn on your mic / Mute your mic</b>, level meters for both sides, a volume slider for the headset's sound, and whether the headset mic is on.</li>
+    <li><b>Echo and noise:</b> both microphones use the browser's echo cancellation, noise suppression and automatic gain. Headphones on the helper's side avoid the headset hearing itself.</li>
+    <li><b>Bandwidth:</b> about 30–50 kbit/s per direction, small next to the video. Each viewer is a separate voice stream, so all of them can be heard.</li>
+    <li>Tested with two browsers over a real WebRTC connection (fake microphone and camera): each side hears the other only while its mic is on, and silence otherwise.</li>
+  </ul>
   <h3>Connection</h3>
   <p>Both pages use <a href="https://peerjs.com/">PeerJS</a> (1.5.4, from jsDelivr) and its free public server only to find each other; video and data then go directly between the two browsers over WebRTC. No server to run, so the site still works on GitHub Pages. Some strict networks (office firewalls, some mobile data) block direct connections; those would need a relay (TURN) server.</p>
-  <p class="why">Privacy: the camera is only on while the red strip shows, only someone with the code <i>and</i> PIN can watch, and nothing is stored anywhere except what the helper chooses to save.</p>
+  <p class="why">Privacy: the camera is only on while the red strip shows, the headset microphone only while <b>Mic on</b> shows in green, only someone with the code <i>and</i> PIN can watch or talk, and nothing is stored anywhere except what the helper chooses to save.</p>
 </section>
 
 <section id="limits">
@@ -506,7 +517,7 @@ sequenceDiagram
   </table></div>
 </section>
 
-<footer>Trace AR · index.html, about.html, guide.html, code.html, debug.html, site.css, sw.js, manifest.webmanifest, icons/ · This page: docs/design.html · Licensed under the GNU GPL v3 · Written from the code as of 29 Nov 2026 (Debug share and the Debug viewer; gap-free flat patches).</footer>
+<footer>Trace AR · index.html, about.html, guide.html, code.html, debug.html, site.css, sw.js, manifest.webmanifest, icons/ · This page: docs/design.html · Licensed under the GNU GPL v3 · Written from the code as of 29 Nov 2026 (Debug share with voice call, the Debug viewer; gap-free flat patches).</footer>
 </main>
 </div>
 
