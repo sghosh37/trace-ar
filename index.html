@@ -126,7 +126,8 @@ function dbgPush(list, max, item) { list.push(item); if (list.length > max) list
 let dbgSend = null;
 const DBG = { on: false, starting: false, peer: null, code: '', pin: '', stream: null, cam: null,   // Debug share state
   conns: new Set(), viewers: 0, msg: '', lastSend: 0, sentSurf: null, sentImg: null, fps: 0, token: 0,
-  actx: null, silent: null, out: null, mic: null, micOn: false, micBusy: false, helperTalking: false, talkUntil: 0, lastLevel: 0 };
+  actx: null, silent: null, out: null, mic: null, micOn: false, micBusy: false, helperTalking: false, talkUntil: 0, lastLevel: 0,
+  panelRev: 1, sentPanel: 0, chipRev: 1, sentChip: 0, lastPanelSend: 0, encoding: false };
 for (const level of ['log', 'info', 'warn', 'error']) {
   const orig = console[level].bind(console);
   console[level] = (...a) => {
@@ -837,6 +838,7 @@ function drawChip(hover) {
   c.textAlign = 'center'; c.textBaseline = 'middle';
   c.fillText('Show panel', 160, 57);
   chipTex.needsUpdate = true;
+  DBG.chipRev++;
 }
 drawChip(false);
 // ---- move the panel by its corners ----
@@ -1093,13 +1095,13 @@ function drawPanel() {
     status = resumeFind ? 'Finding where you left off… look at your paper'
            : spotMsgUntil > performance.now() ? spotMsg
            : !img.texture ? 'Press Image to choose a picture'
-           : freeMode && !locked ? (grab ? 'Carrying · release trigger to drop' : 'Hold trigger to carry the image · then Lock')
+           : freeMode && !locked ? (grab ? 'Carrying · release trigger to drop' : 'Point at the image, hold trigger to carry · then Lock')
            : flashWarnUntil > performance.now() ? 'Caution: fast flashing can trigger seizures'
            : locked && blinkTrialUntil > performance.now() ? `LOCKED · Blink −/+ sets speed (${Math.ceil((blinkTrialUntil - performance.now()) / 1000)}s)`
            : locked && wakeNote && performance.now() - wakeNote < 15000 ? 'Woke up · image off? Hold Unlock and re-place'
            : locked ? 'LOCKED · gap? Raise/Lower or nudge 1 mm'
            : grab ? 'Moving · twist your wrist to turn · release to drop'
-           : grabMode ? 'Step 2 · Hold trigger to move, twist to turn'
+           : grabMode ? 'Step 2 · Point at image, hold trigger to move'
            : 'Step 2 · Position the image, then Lock';
   }
   ctx.textAlign = 'left';
@@ -1311,6 +1313,7 @@ function drawPanel() {
     }
   }
   panelTex.needsUpdate = true;
+  DBG.panelRev++;                       // Debug share: the viewer gets the new panel picture
 }
 
 function btnAt(uv) {
@@ -1745,7 +1748,7 @@ async function startSession(kind, auto = false) {
   session.addEventListener('inputsourceschange', onInputs);
   session.addEventListener('selectstart', onSelectStart);
   session.addEventListener('selectend', onSelectEnd);
-  session.addEventListener('squeezestart', (e) => { if (mode === 'map' && !locked) startGrab(e.inputSource); });
+  session.addEventListener('squeezestart', (e) => { if (mode === 'map' && !locked && img.texture && !grab) startGrab(e.inputSource, 'grip'); });
   session.addEventListener('squeezeend', (e) => endGrab(e.inputSource));
   onInputs({ added: [...session.inputSources], removed: [] });
   enterScan();
@@ -1812,8 +1815,8 @@ function onSelectStart(e) {
     else if (scanTool === 'sweep') scanning.add(src);
     else if (scanTool === 'detect') detPickSrc = src;
     else if (!lassoClosed) { lassoDrawSrc = src; lassoTap = true; lassoDrag = -1; }
-  } else if (mode === 'map' && !locked && grabMode && img.texture) {
-    startGrab(src);
+  } else if (mode === 'map' && !locked && grabMode && img.texture && !grab) {
+    startGrab(src, 'trigger');
   }
 }
 
@@ -1934,43 +1937,61 @@ function surfaceHit(src) {
   const local = surface.worldToLocal(hit.point.clone());
   return new THREE.Vector2(local.x, local.y);
 }
-// controller heading in the surface's own plane: its sideways (X) axis, so pointing up or down doesn't
-// change it — only twisting the wrist does. null when the controller is held too steeply to tell.
 function gripPose(src) {
   const p = lastFrame && lastFrame.getPose(src.gripSpace || src.targetRaySpace, renderer.xr.getReferenceSpace());
   return p ? new THREE.Matrix4().fromArray(p.transform.matrix) : null;
 }
-function wristHeading(m) {
-  const inv = new THREE.Matrix4().copy(surface.matrixWorld).invert();
-  const x = new THREE.Vector3().setFromMatrixColumn(m, 0).transformDirection(inv);
-  return Math.hypot(x.x, x.y) < 0.35 ? null : Math.atan2(x.y, x.x);
+// Wrist twist = the part of the controller's rotation since the grab started that turns about the
+// surface's normal (swing–twist decomposition). It uses the whole orientation, so it never flips when
+// one controller axis passes through vertical, and tilting or rolling the wrist sideways adds nothing.
+const TWIST_DEADBAND = 2 * Math.PI / 180;   // ignore hand tremor; beyond it, the turn starts from 0 (no jump)
+function wristTwist(g, q0, n) {
+  const q = new THREE.Quaternion().setFromRotationMatrix(g);
+  const d = q.multiply(q0.clone().invert());                       // rotation since the grab started (world)
+  const proj = d.x * n.x + d.y * n.y + d.z * n.z;
+  let a = 2 * Math.atan2(proj, d.w);
+  a = Math.atan2(Math.sin(a), Math.cos(a));                         // -pi..pi
+  return Math.sign(a) * Math.max(0, Math.abs(a) - TWIST_DEADBAND);
 }
-const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const rot2 = (v, a) => new THREE.Vector2(v.x * Math.cos(a) - v.y * Math.sin(a), v.x * Math.sin(a) + v.y * Math.cos(a));
-function startGrab(src) {
-  if (!lastFrame) return;
+// Is the controller ray on the image itself (with a 3 cm margin)? A trigger grab only starts there.
+function rayOnImage(src) {
+  const pc = surfaceHit(src);
+  if (!pc) return null;
+  const d = pc.clone().sub(imgUniforms.center.value), r = imgUniforms.rot.value;
+  const u = d.x * Math.cos(r) + d.y * Math.sin(r), v = -d.x * Math.sin(r) + d.y * Math.cos(r);
+  const sz = imgUniforms.size.value, m = 0.03;
+  return Math.abs(u) <= sz.x / 2 + m && Math.abs(v) <= sz.y / 2 + m ? pc : null;
+}
+// how = 'grip' (anywhere) or 'trigger' (only when pointing at the image). Tracked hands never grab:
+// a hand holding a pencil is a pinch, which would drag the image around while drawing.
+function startGrab(src, how) {
+  if (!lastFrame || src.hand) return;
+  if (how === 'trigger' && !rayOnImage(src)) return;
   const g = gripPose(src);
   if (!g) return;
   surface.updateMatrixWorld(true);
   if (freeMode) {      // floating image: carried with the hand's full position and tilt
-    grab = { src, free: true, c0inv: g.clone().invert(), s0: surface.matrix.clone() };
-    pulse(src, 0.5, 40);
-    return;
+    grab = { src, how, free: true, c0inv: g.clone().invert(), s0: surface.matrix.clone() };
+  } else {
+    const q0 = new THREE.Quaternion().setFromRotationMatrix(g);
+    const n = new THREE.Vector3().setFromMatrixColumn(surface.matrixWorld, 2).normalize();
+    if (surfFlat) {    // flat surface: the image follows the hand across the plane, turning with the wrist
+      const local = surface.worldToLocal(new THREE.Vector3().setFromMatrixPosition(g));
+      grab = { src, how, hand: true, p0: new THREE.Vector2(local.x, local.y), c0: imgUniforms.center.value.clone(), r0: imgUniforms.rot.value, q0, n, turn: 0 };
+    } else {           // curved surface: slide where the ray hits, turning with the wrist
+      const pc = surfaceHit(src);
+      if (!pc) return;
+      grab = { src, how, pc0: pc, c0: imgUniforms.center.value.clone(), r0: imgUniforms.rot.value, q0, n, turn: 0 };
+    }
   }
-  const h = wristHeading(g);
-  if (surfFlat) {      // flat surface: the image follows the hand across the plane, turning with the wrist
-    const local = surface.worldToLocal(new THREE.Vector3().setFromMatrixPosition(g));
-    grab = { src, hand: true, p0: new THREE.Vector2(local.x, local.y), c0: imgUniforms.center.value.clone(), r0: imgUniforms.rot.value, h: h, turn: 0 };
-  } else {             // curved surface: slide where the ray hits, turning with the wrist
-    const pc = surfaceHit(src);
-    if (!pc) return;
-    grab = { src, pc0: pc, c0: imgUniforms.center.value.clone(), r0: imgUniforms.rot.value, h: h, turn: 0 };
-  }
+  dbgEvent('grab', `Grab started (${how}, ${src.handedness || '?'} controller${grab.free ? ', floating' : ''})`);
   pulse(src, 0.5, 40);
 }
 function endGrab(src) {
   if (grab && grab.src === src) {
     if (grab.free) reanchorRequest = true;     // re-anchor where it was dropped
+    dbgEvent('grab', grab.free ? 'Grab ended' : `Grab ended · moved ${Math.round(imgUniforms.center.value.distanceTo(grab.c0) * 1000)} mm, turned ${Math.round((imgUniforms.rot.value - grab.r0) * 180 / Math.PI)}°`);
     grab = null; pulse(src, 0.2, 20);
   }
 }
@@ -1990,12 +2011,7 @@ function updateGrab() {
   }
   const g = gripPose(grab.src);
   if (!g) return;
-  // wrist twist: accumulate small heading changes (so it never jumps at ±180°)
-  const h = wristHeading(g);
-  if (h !== null) {
-    if (grab.h !== null) grab.turn += wrapAngle(h - grab.h);
-    grab.h = h;
-  }
+  grab.turn = wristTwist(g, grab.q0, grab.n);
   let pivot0, pivot;
   if (grab.hand) {
     const local = surface.worldToLocal(new THREE.Vector3().setFromMatrixPosition(g));
@@ -2215,9 +2231,9 @@ function sendHello(conn) {
     type: 'hello', app: 'Trace AR', ua: navigator.userAgent, url: location.href, time: Date.now(),
     cam: DBG.cam, logs: dbgLog.slice(-DBG_LOG_MAX), events: dbgEvents.slice(-DBG_EV_MAX),
     blendMode: session && session.environmentBlendMode, frameRate: session && session.frameRate,
-    relay: !!DBG.ice,
+    relay: !!DBG.ice, panelSize: [PANEL_W, PANEL_H], chipSize: [0.096, 0.033],
   });
-  DBG.sentSurf = null; DBG.sentImg = null;      // (re)send geometry and image to everyone
+  DBG.sentSurf = null; DBG.sentImg = null; DBG.sentPanel = 0; DBG.sentChip = 0;   // (re)send geometry, image and panel to everyone
 }
 // the image, scaled down, as JPEG bytes (sent once per image)
 function sendImage() {
@@ -2231,6 +2247,25 @@ function sendImage() {
   c.toBlob((b) => b && b.arrayBuffer().then((buf) => dbgSend({ type: 'img', name: img.name, aspect: img.aspect, data: buf })), 'image/jpeg', 0.85);
 }
 const m16 = (m) => Array.from(m.elements, (v) => Math.round(v * 1e5) / 1e5);
+// The control panel (and the "Show panel" chip) as pictures, so the helper sees the same buttons and status.
+// Sent only when they change, at most 4 times a second; WebP keeps the rounded transparent corners.
+const panelShot = document.createElement('canvas');
+function sendPicture(kind, src, scale) {
+  DBG.encoding = true;
+  panelShot.width = Math.round(src.width * scale); panelShot.height = Math.round(src.height * scale);
+  const c = panelShot.getContext('2d');
+  c.clearRect(0, 0, panelShot.width, panelShot.height);
+  c.drawImage(src, 0, 0, panelShot.width, panelShot.height);
+  panelShot.toBlob((b) => {
+    DBG.encoding = false;
+    if (b) b.arrayBuffer().then((buf) => dbgSend({ type: kind, mime: b.type, data: buf }));
+  }, 'image/webp', 0.8);
+}
+function sendPanelPictures(now) {
+  if (DBG.encoding || now - DBG.lastPanelSend < 250) return;
+  if (DBG.sentPanel !== DBG.panelRev) { DBG.sentPanel = DBG.panelRev; DBG.lastPanelSend = now; sendPicture('panel', canvas, 0.75); }
+  else if (DBG.sentChip !== DBG.chipRev) { DBG.sentChip = DBG.chipRev; DBG.lastPanelSend = now; sendPicture('chip', chipCanvas, 1); }
+}
 function dbgTick(frame, ref, viewer, dt) {
   if (dt > 0) DBG.fps += (1 / dt - DBG.fps) * 0.05;
   if (!DBG.on || !DBG.conns.size) return;
@@ -2242,6 +2277,7 @@ function dbgTick(frame, ref, viewer, dt) {
     dbgSend({ type: 'surf', positions: Float32Array.from(currentSurf.positions).buffer, pcs: Float32Array.from(currentSurf.pcs).buffer, indices: Uint32Array.from(currentSurf.indices).buffer });
   }
   if (img.texture && DBG.sentImg !== img.texture) sendImage();
+  sendPanelPictures(now);
   if (now - DBG.lastSend < 33) return;
   DBG.lastSend = now;
   surface.updateMatrixWorld(true);
@@ -2261,6 +2297,8 @@ function dbgTick(frame, ref, viewer, dt) {
     calib: calib ? { kind: calib.kind, points: calib.pts.length, plane: calib.plane ? { c: calib.plane.c.toArray(), n: calib.plane.n.toArray() } : null } : null,
     deskOffsetMm: Math.round(deskOffset * 1000), panelVisible: panel.visible,
     mic: DBG.micOn, hearing: Math.round(DBG.lastLevel * 1000) / 1000,
+    panelM: panel.visible ? m16(panel.matrixWorld) : null, chipM: chip.visible ? m16(chip.matrixWorld) : null,
+    rays: [...rays.values()].filter((l) => l.visible).map((l) => m16(l.matrix)),
     inputs: session ? [...session.inputSources].map((s) => (s.handedness || '?') + (s.hand ? ':hand' : ':ctrl')) : [],
   });
 }

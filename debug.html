@@ -90,6 +90,8 @@
         <label class="tg"><input type="checkbox" id="tOverlay" checked> Overlay</label>
         <label class="tg"><input type="checkbox" id="tWire"> Surface outline</label>
         <label class="tg"><input type="checkbox" id="tGrid" checked> Calibration plane</label>
+        <label class="tg"><input type="checkbox" id="tPanel" checked> App panel</label>
+        <label class="tg"><input type="checkbox" id="tRays" checked> Pointer rays</label>
         <span style="flex:1"></span>
         <button id="bSnap" disabled>Snapshot</button>
         <button id="bRec" disabled>Record</button>
@@ -236,6 +238,41 @@ const gridGeo = (() => {
 const calGrid = new THREE.LineSegments(gridGeo, new THREE.LineBasicMaterial({ color: 0x5ce1e6, transparent: true, opacity: 0.6 }));
 calGrid.matrixAutoUpdate = false; calGrid.visible = false; scene.add(calGrid);
 
+// the app's control panel, the "Show panel" chip and the controller rays, as the wearer sees them
+const panelMat = new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+const panelMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), panelMat);
+panelMesh.matrixAutoUpdate = false; panelMesh.renderOrder = 10; panelMesh.visible = false; scene.add(panelMesh);
+const chipMat = new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+const chipMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), chipMat);
+chipMesh.matrixAutoUpdate = false; chipMesh.renderOrder = 12; chipMesh.visible = false; scene.add(chipMesh);
+let panelSize = [0.4, 0.3125], chipSize = [0.096, 0.033];
+const rayGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]);
+const rayMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.7, depthTest: false });
+const rayPool = [];
+function setPicture(mat, d) {
+  const url = URL.createObjectURL(new Blob([bytes(d.data)], { type: d.mime || 'image/webp' }));
+  new THREE.TextureLoader().load(url, (tex) => {
+    tex.colorSpace = THREE.SRGBColorSpace;
+    if (mat.map) mat.map.dispose();
+    mat.map = tex; mat.needsUpdate = true;
+    URL.revokeObjectURL(url);
+  });
+}
+const sizeM = new THREE.Matrix4();
+function placeAppObjects(s) {
+  const showPanel = $('tPanel').checked;
+  panelMesh.visible = showPanel && !!s.panelM && !!panelMat.map;
+  if (panelMesh.visible) { panelMesh.matrix.fromArray(s.panelM).multiply(sizeM.makeScale(panelSize[0], panelSize[1], 1)); panelMesh.matrixWorld.copy(panelMesh.matrix); }
+  chipMesh.visible = showPanel && !!s.chipM && !!chipMat.map;
+  if (chipMesh.visible) { chipMesh.matrix.fromArray(s.chipM).multiply(sizeM.makeScale(chipSize[0], chipSize[1], 1)); chipMesh.matrixWorld.copy(chipMesh.matrix); }
+  const rs = $('tRays').checked && s.rays ? s.rays : [];
+  for (let i = 0; i < Math.max(rs.length, rayPool.length); i++) {
+    if (!rayPool[i]) { const l = new THREE.Line(rayGeo, rayMat); l.matrixAutoUpdate = false; l.renderOrder = 11; l.frustumCulled = false; scene.add(l); rayPool.push(l); }
+    rayPool[i].visible = i < rs.length;
+    if (i < rs.length) { rayPool[i].matrix.fromArray(rs[i]); rayPool[i].matrixWorld.copy(rayPool[i].matrix); }
+  }
+}
+
 const bytes = (x) => x instanceof ArrayBuffer ? x
   : ArrayBuffer.isView(x) ? new Uint8Array(x.buffer, x.byteOffset, x.byteLength).slice().buffer : null;
 function setSurf(d) {
@@ -298,6 +335,7 @@ function render() {
   }
   U.center.value.set(s.center[0], s.center[1]); U.rot.value = s.rot;
   U.size.value.set(s.size[0], s.size[1]); U.opacity.value = s.opacity; U.vis.value = s.vis; U.border.value = s.border;
+  placeAppObjects(s);
   calGrid.visible = false;
   if ($('tGrid').checked && s.calib && s.calib.plane) {
     const c = new THREE.Vector3().fromArray(s.calib.plane.c), n = new THREE.Vector3().fromArray(s.calib.plane.n);
@@ -434,6 +472,8 @@ function onData(d) {
     case 'denied': endReason = d.reason || 'Refused'; setConn('bad', endReason + ' — check the PIN on the headset panel'); cleanup(); break;
     case 'hello':
       hello = d;
+      if (d.panelSize) panelSize = d.panelSize;
+      if (d.chipSize) chipSize = d.chipSize;
       events.length = 0; logs.length = 0;
       events.push(...(d.events || [])); logs.push(...(d.logs || []));
       listDirty = true;
@@ -445,6 +485,8 @@ function onData(d) {
     case 's': onState(d); break;
     case 'surf': setSurf(d); break;
     case 'img': setImg(d); break;
+    case 'panel': setPicture(panelMat, d); break;
+    case 'chip': setPicture(chipMat, d); break;
     case 'ev': events.push(d); if (events.length > 1000) events.shift(); listDirty = true; break;
     case 'log': logs.push(d); if (logs.length > 2000) logs.shift(); listDirty = true; break;
     case 'bye': endReason = 'stopped'; setConn('bad', 'The headset stopped sharing'); cleanup(); break;

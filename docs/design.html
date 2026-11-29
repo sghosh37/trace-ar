@@ -76,7 +76,7 @@ h3 { font: 600 17px/1.3 var(--body); margin: 22px 0 6px; }
 p, li { max-width: 68ch; }
 ul { padding-left: 20px; margin: 8px 0; }
 li { margin: 4px 0; }
-code { font: 13.5px/1.4 var(--mono); background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+code { font: 13.5px/1.4 var(--mono); background: var(--code-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
 .why { border-left: 3px solid var(--accent); padding: 4px 0 4px 14px; margin: 14px 0; color: var(--ink); max-width: 68ch; }
 .why.lock { border-color: var(--lock); }
 .why.blink { border-color: var(--blink); }
@@ -256,7 +256,9 @@ flowchart LR
   </table></div>
   <p><b>Raise / Lower</b> moves the whole mesh along the surface normal, in 1 mm steps, up to ±50 mm.</p>
   <h3>Moving and turning with the wrist (unlocked)</h3>
-  <p>Hold the trigger (Grab on) or the grip and the image moves with your hand; <b>twisting the wrist turns it</b>, about the spot under your hand, like a sheet held at that point. The twist is the controller's sideways axis measured in the surface's plane, so tilting or lifting the wrist has no effect, and small steps are added up so it never jumps at ±180°. The Steady setting smooths both move and turn.</p>
+  <p><b>Starting a move:</b> hold the <b>grip</b> (anywhere), or point at the image and hold the <b>trigger</b> (Grab on). The trigger only grabs when the ray is on the image itself, with a 3 cm margin. <b>Tracked hands never grab</b>: a hand holding a pencil is a pinch, and grabbing on any pinch made the image follow the drawing hand. Hands still press panel buttons. Every grab start and end, with how far the image moved and turned, is written to the Debug share timeline.</p>
+  <p><b>Turning:</b> while holding, the image moves with your hand and <b>twisting the wrist turns it</b>, about the spot under your hand, like a sheet held at that point. The twist is the part of the controller's rotation since the grab started that turns about the surface's normal (a swing–twist decomposition of the whole orientation). Tilting the controller, or rolling it while it points level, adds nothing, and there is no flip when an axis passes through vertical. A 2° dead zone ignores hand tremor, and the turn starts smoothly beyond it. The Steady setting smooths both move and turn.</p>
+  <p class="why">The first version used one controller axis projected onto the surface. When the wrist rolled, that axis passed through vertical, its direction flipped, and the image jumped by up to 180°. A field recording via Debug share showed both that and the hand-pinch grabs.</p>
   <ul>
     <li><b>Flat surface</b> (Quick flat, calibrated, or a lasso area flat within 8 mm): the image follows the hand's position across the plane, one to one, and stays on the plane.</li>
     <li><b>Curved surface:</b> the image slides to where the ray hits the surface, and turns with the wrist.</li>
@@ -278,7 +280,7 @@ flowchart LR
   <h2><span class="n">08</span>Controls</h2>
   <div class="tbl"><table>
     <tr><th>Input</th><th>Action</th><th>When locked</th></tr>
-    <tr><td>Trigger / pinch</td><td>Press panel buttons; place dots; hold to move the image (twist the wrist to turn it); in Calibrate, record a point</td><td>Panel only</td></tr>
+    <tr><td>Trigger / pinch</td><td>Press panel buttons; place dots; point at the image and hold the trigger to move it (twist the wrist to turn it; hands never grab); in Calibrate, record a point</td><td>Panel only</td></tr>
     <tr><td>Grip (hold)</td><td>Move or carry the image (twist the wrist to turn it)</td><td>Blocked</td></tr>
     <tr><td>Right stick ↕</td><td>Zoom</td><td>Blocked</td></tr>
     <tr><td>Left stick</td><td>Move across the surface</td><td>Blocked</td></tr>
@@ -477,13 +479,14 @@ sequenceDiagram
     <tr><td>voice</td><td>Continuous, both ways</td><td>The headset mic when <b>Mic on</b>, otherwise a silent track; the helper's mic the same way</td></tr>
     <tr><td><code>surf</code></td><td>When the surface changes</td><td>Mesh positions, projector coordinates and triangles</td></tr>
     <tr><td><code>img</code></td><td>When the image changes</td><td>The image as JPEG, at most 1024 px</td></tr>
-    <tr><td><code>s</code></td><td>~30 / s</td><td>Head and eye pose, surface pose, image centre / turn / size / opacity / blink / height, mode, lock, anchor, tracking, calibration, frame rate, inputs</td></tr>
+    <tr><td><code>panel</code>, <code>chip</code></td><td>When they change, at most 4 / s</td><td>The control panel (at 75% size) and the "Show panel" chip as WebP pictures, keeping their transparent corners</td></tr>
+    <tr><td><code>s</code></td><td>~30 / s</td><td>Head and eye pose, surface pose, image centre / turn / size / opacity / blink / height, mode, lock, anchor, tracking, calibration, frame rate, inputs, where the panel and chip float, and the controller rays</td></tr>
     <tr><td><code>ev</code>, <code>log</code></td><td>As they happen</td><td>Timeline (session, image, surface, lock / unlock, tracking break, Resume found / not found, calibrate, viewers) and every console message and uncaught error</td></tr>
   </table></div>
   <h3>The viewer (debug.html)</h3>
   <ul>
     <li><b>Connect</b> with the code and PIN. A wrong PIN is refused; at most three viewers.</li>
-    <li><b>Video with overlay:</b> the same projection shader as the headset, drawn with three.js from the headset's pose. The camera is a few centimetres from the eyes, so the overlay is placed from an approximate camera model: offset 32 mm sideways, 13 mm down, 75 mm forward, tilted 6° down, 73° wide. <b>Overlay alignment</b> sliders (camera side, field of view, offsets, tilt, delay) nudge it; they are kept per browser. Toggles: overlay, surface outline, calibration plane.</li>
+    <li><b>Video with overlay:</b> the same projection shader as the headset, drawn with three.js from the headset's pose. The camera is a few centimetres from the eyes, so the overlay is placed from an approximate camera model: offset 32 mm sideways, 13 mm down, 75 mm forward, tilted 6° down, 73° wide. <b>Overlay alignment</b> sliders (camera side, field of view, offsets, tilt, delay) nudge it; they are kept per browser. Toggles: overlay, surface outline, calibration plane, <b>app panel</b> (the wearer's control panel and "Show panel" chip, with the same buttons, status and red Debug share strip, drawn where they float) and <b>pointer rays</b> (where each controller points).</li>
     <li><b>Live state</b> table, <b>Timeline</b> and <b>Log</b> (with a warnings-only filter).</li>
     <li><b>Snapshot</b> (PNG of video plus overlay), <b>Record</b> (WebM) and <b>Download debug pack</b> (JSON: headset info, last state, timeline, log, alignment).</li>
     <li><b>View-only:</b> the viewer can't change anything on the headset. Remote control is planned as a later step.</li>
@@ -525,7 +528,7 @@ sequenceDiagram
   </table></div>
 </section>
 
-<footer>Trace AR · index.html, about.html, guide.html, code.html, debug.html, debug-config.js, site.css, sw.js, manifest.webmanifest, icons/ · This page: docs/design.html · Licensed under the GNU GPL v3 · Written from the code as of 29 Nov 2026 (Debug share with voice call and relay, the Debug viewer; gap-free flat patches).</footer>
+<footer>Trace AR · index.html, about.html, guide.html, code.html, debug.html, debug-config.js, site.css, sw.js, manifest.webmanifest, icons/ · This page: docs/design.html · Licensed under the GNU GPL v3 · Written from the code as of 29 Nov 2026 (grab and wrist-twist fixes; Debug share with voice call and relay, the Debug viewer; gap-free flat patches).</footer>
 </main>
 </div>
 
