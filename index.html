@@ -52,6 +52,7 @@
   .hero { margin:8px 0 18px; }
   h2 { margin:0 0 10px; font-size:21px; }
 </style>
+<script src="debug-config.js"></script>
 <script type="importmap">
 { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
 </script>
@@ -95,6 +96,18 @@
     <p id="status"></p>
   </div>
 
+
+  <details class="card" id="relayCard">
+    <summary style="cursor:pointer"><strong>Debug share: connection settings</strong></summary>
+    <p class="sub" style="margin:8px 0 0">Debug share uses a relay (TURN) when the two networks can't connect directly. A relay is built in; enter your own Metered TURN app and its credential API key here to use that instead. Saved on this device only.</p>
+    <label for="relayApp">Relay address</label>
+    <input type="text" id="relayApp" placeholder="yourapp.metered.live" autocomplete="off" spellcheck="false" style="width:100%;font-size:16px;padding:8px;border-radius:8px;border:1px solid #444;background:#0b0b0b;color:var(--fg)">
+    <label for="relayKey">TURN credential API key</label>
+    <input type="password" id="relayKey" autocomplete="off" spellcheck="false" style="width:100%;font-size:16px;padding:8px;border-radius:8px;border:1px solid #444;background:#0b0b0b;color:var(--fg)">
+    <button id="relaySave">Save</button>
+    <button id="relayReset" style="background:#2a2a2a">Use the built-in relay</button>
+    <p class="sub" id="relayInfo" style="margin:8px 0 0"></p>
+  </details>
 
   <p class="sub" style="margin:8px 0 12px">New here? Start with <a href="guide.html">How to use it</a>.</p>
   <div class="cards">
@@ -1684,6 +1697,22 @@ function enterMap(s, frame, ref, free = false) {
 $('start').addEventListener('click', () => startSession('scan'));
 $('openImg').addEventListener('click', () => startSession('free'));
 $('resumeBtn').addEventListener('click', () => { if (resumeState) startSession('resume'); });
+// ---- Debug share relay settings (start page) ----
+function showRelay() {
+  const R = window.TraceRelay;
+  if (!R) { $('relayInfo').textContent = 'Relay settings unavailable (debug-config.js did not load).'; return; }
+  const r = R.get();
+  $('relayApp').value = r.custom ? r.app : '';
+  $('relayKey').value = r.custom ? r.key : '';
+  $('relayInfo').textContent = r.custom ? 'Using your relay: ' + r.app : 'Using the built-in relay (' + R.DEFAULT.app + ').';
+}
+$('relaySave').addEventListener('click', () => {
+  const app = $('relayApp').value.trim(), key = $('relayKey').value.trim();
+  if (!app || !key) { $('relayInfo').textContent = 'Enter both the relay address and the key, or press “Use the built-in relay”.'; return; }
+  window.TraceRelay.set({ app, key }); showRelay();
+});
+$('relayReset').addEventListener('click', () => { window.TraceRelay && window.TraceRelay.set(null); showRelay(); });
+showRelay();
 $('resumeForget').addEventListener('click', (e) => { e.preventDefault(); resumeState = null; stateClear(); showResumeCard(); });
 
 let startMode = 'scan';     // 'scan' = surface selection first, 'free' = image floats in front of you
@@ -2027,7 +2056,8 @@ function startShare() {
   } catch { DBG.actx = null; DBG.silent = null; }
   // ask for the camera right away, inside the button press (counts as the user's gesture)
   const camP = navigator.mediaDevices && navigator.mediaDevices.getUserMedia ? openHeadsetCamera() : Promise.reject(new Error('no camera API'));
-  Promise.allSettled([camP, loadPeerJS()]).then(([cam, lib]) => {
+  const iceP = window.TraceRelay ? window.TraceRelay.iceServers() : Promise.reject(new Error('no relay config'));
+  Promise.allSettled([camP, loadPeerJS(), iceP]).then(([cam, lib, ice]) => {
     if (token !== DBG.token) { if (cam.status === 'fulfilled') cam.value.getTracks().forEach((t) => t.stop()); return; }
     if (lib.status === 'rejected') { DBG.starting = false; DBG.msg = 'Debug share: no internet (could not load PeerJS)'; return; }
     if (cam.status === 'fulfilled') {
@@ -2039,23 +2069,26 @@ function startShare() {
       console.warn('Debug share: camera not available —', cam.reason && cam.reason.message);
     }
     DBG.out = new MediaStream([...(DBG.stream ? DBG.stream.getVideoTracks() : []), ...(DBG.silent ? [DBG.silent] : [])]);
+    DBG.ice = ice.status === 'fulfilled' ? ice.value : null;
+    if (!DBG.ice) console.warn('Debug share: relay not available —', ice.reason && ice.reason.message, '(direct connections only)');
     openPeer(token, 0);
   });
 }
 function openPeer(token, tries) {
   DBG.code = randCode(); DBG.pin = randPin();
-  const peer = new window.Peer(peerIdFor(DBG.code), { debug: 0 });
+  const peer = new window.Peer(peerIdFor(DBG.code), { debug: 0, ...(DBG.ice ? { config: { iceServers: DBG.ice } } : {}) });
   DBG.peer = peer;
   peer.on('open', () => {
     if (token !== DBG.token) return peer.destroy();
     DBG.on = true; DBG.starting = false;
-    DBG.msg = DBG.stream ? '' : 'camera blocked: data only';
-    dbgEvent('share', 'Debug share started' + (DBG.stream ? ' (' + (DBG.cam && DBG.cam.label) + ')' : ' without camera'));
+    DBG.msg = !DBG.stream ? 'camera blocked: data only' : !DBG.ice ? 'no relay: direct only' : '';
+    dbgEvent('share', 'Debug share started' + (DBG.stream ? ' (' + (DBG.cam && DBG.cam.label) + ')' : ' without camera') + (DBG.ice ? ' · relay ready' : ' · no relay'));
   });
   peer.on('error', (e) => {
     if (token !== DBG.token) return;
     if (e.type === 'unavailable-id' && tries < 4) { peer.destroy(); openPeer(token, tries + 1); return; }
     console.warn('Debug share error:', e.type, e.message);
+    if (e.type === 'negotiation-failed') { DBG.msg = 'a viewer could not connect (network)'; return; }
     if (!DBG.on) { stopShare('Debug share: could not connect (' + e.type + ')'); return; }
     DBG.msg = 'connection problem: ' + e.type;
   });
@@ -2071,12 +2104,17 @@ function openPeer(token, tries) {
       }
       conn.ok = true;
       DBG.conns.add(conn); DBG.viewers = DBG.conns.size;
-      DBG.msg = DBG.stream ? '' : 'camera blocked: data only';
+      DBG.msg = !DBG.stream ? 'camera blocked: data only' : !DBG.ice ? 'no relay: direct only' : '';
       sendHello(conn);
       if (DBG.out && DBG.out.getTracks().length) {
         try {
           conn.call = peer.call(conn.peer, DBG.out);
-          conn.call.on('stream', (rs) => { hearHelper(conn, rs); setOutAudio(); });
+          conn.call.on('stream', (rs) => {
+            hearHelper(conn, rs); setOutAudio();
+            setTimeout(() => window.TraceRelay && window.TraceRelay.routeOf(conn.call.peerConnection)
+              .then((r) => r && dbgEvent('viewer', 'Viewer connected ' + (r === 'relay' ? 'via relay' : 'directly'))).catch(() => {}), 1500);
+          });
+          conn.call.on('error', (e) => console.warn('Debug share call error:', e.type, e.message));
         } catch (err) { console.warn('call failed', err); }
       }
       dbgEvent('viewer', 'Viewer connected');
@@ -2102,7 +2140,7 @@ function stopShare(msg = '') {
   if (DBG.peer) { try { DBG.peer.destroy(); } catch {} }
   if (DBG.stream) DBG.stream.getTracks().forEach((t) => t.stop());
   if (DBG.on) dbgEvent('share', 'Debug share stopped');
-  DBG.peer = null; DBG.stream = null; DBG.on = false; DBG.starting = false;
+  DBG.peer = null; DBG.stream = null; DBG.on = false; DBG.starting = false; DBG.ice = null;
   DBG.sentSurf = null; DBG.sentImg = null;
   DBG.msg = msg;
   if (msg) setTimeout(() => { if (!DBG.on && DBG.msg === msg) DBG.msg = ''; }, 6000);
@@ -2177,6 +2215,7 @@ function sendHello(conn) {
     type: 'hello', app: 'Trace AR', ua: navigator.userAgent, url: location.href, time: Date.now(),
     cam: DBG.cam, logs: dbgLog.slice(-DBG_LOG_MAX), events: dbgEvents.slice(-DBG_EV_MAX),
     blendMode: session && session.environmentBlendMode, frameRate: session && session.frameRate,
+    relay: !!DBG.ice,
   });
   DBG.sentSurf = null; DBG.sentImg = null;      // (re)send geometry and image to everyone
 }

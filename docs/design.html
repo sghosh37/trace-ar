@@ -498,7 +498,15 @@ sequenceDiagram
     <li>Tested with two browsers over a real WebRTC connection (fake microphone and camera): each side hears the other only while its mic is on, and silence otherwise.</li>
   </ul>
   <h3>Connection</h3>
-  <p>Both pages use <a href="https://peerjs.com/">PeerJS</a> (1.5.4, from jsDelivr) and its free public server only to find each other; video and data then go directly between the two browsers over WebRTC. No server to run, so the site still works on GitHub Pages. Some strict networks (office firewalls, some mobile data) block direct connections; those would need a relay (TURN) server.</p>
+  <p>Both pages use <a href="https://peerjs.com/">PeerJS</a> (1.5.4, from jsDelivr) and its free public server only to find each other. Video, voice and data then go between the two browsers over WebRTC: directly when the networks allow it, otherwise through a <b>relay (TURN) server</b>. No server of our own is needed, so the site still works on GitHub Pages.</p>
+  <ul>
+    <li><b>Why a relay:</b> across the internet, one side is often behind carrier-grade NAT (mobile data and many ISPs share one public address between many customers). Then no direct path exists and WebRTC's connection check fails; PeerJS reports it as <code>negotiation-failed</code>. A TURN relay fixes this: both sides connect <i>out</i> to it and it forwards the traffic.</li>
+    <li><b>Which relay:</b> Metered's TURN service (free tier: 20 GB a month; ports 80 and 443 with TLS, so it passes strict firewalls). <code>debug-config.js</code>, loaded by both pages, fetches short-lived relay credentials from <code>https://&lt;app&gt;.metered.live/api/v1/turn/credentials?apiKey=…</code> using a TURN <i>credential</i> API key, which Metered documents as safe for front-end use (it can only fetch relay credentials). The ICE servers are Google's STUN server (for direct connections) plus the relay.</li>
+    <li><b>Built in, and changeable:</b> a default relay app and key are in <code>debug-config.js</code>. Because the repository is public, anyone could use that free allowance; <b>Connection settings</b> on the start page and in the Debug viewer take your own relay address and key instead, saved only in that browser. If the built-in key is ever misused, delete the credential in the Metered dashboard and create a new one.</li>
+    <li><b>Without the relay</b> (Metered unreachable or the key refused) the share still starts, direct-only; the headset strip says <i>no relay: direct only</i>.</li>
+    <li><b>Route:</b> the viewer shows <i>Connected · direct</i> or <i>Connected · via relay</i> (from the selected ICE candidate pair), and the headset's timeline records how each viewer connected. Errors are explained in plain words.</li>
+    <li>The service worker never caches the relay request (it only handles the app's own files and three.js), so credentials are always fresh.</li>
+  </ul>
   <p class="why">Privacy: the camera is only on while the red strip shows, the headset microphone only while <b>Mic on</b> shows in green, only someone with the code <i>and</i> PIN can watch or talk, and nothing is stored anywhere except what the helper chooses to save.</p>
 </section>
 
@@ -512,12 +520,12 @@ sequenceDiagram
     <tr><td>Small objects not in Detect</td><td>Detect only knows what Space Setup recorded</td><td>Lasso or Sweep</td></tr>
     <tr><td>Image off or gone after waking</td><td>The headset re-estimated the room; an automatic correction over 15 cm is ignored as a likely glitch</td><td>Hold Unlock and re-place</td></tr>
     <tr><td>Debug viewer overlay a little off the camera image</td><td>The camera sits a few cm from the eyes and its exact lens model isn't available to web pages; video lags the pose data</td><td>Overlay alignment sliders (kept per browser); use the Live state numbers for exact values</td></tr>
-    <tr><td>Debug share won't connect</td><td>A network blocks direct WebRTC connections, or the PeerJS service is unreachable</td><td>Try another network (e.g. home Wi-Fi on both ends)</td></tr>
+    <tr><td>Debug share won't connect (<code>negotiation-failed</code>)</td><td>No direct path between the networks (carrier-grade NAT) and the relay was unavailable or out of allowance</td><td>Check Connection settings / the Metered dashboard; the headset strip shows “no relay” when the relay couldn't be reached</td></tr>
     <tr><td>Session ended (long sleep)</td><td>The Quest Browser closes the immersive session</td><td>Resume tracing on the start page; if the anchor isn't found, carry the image back and lock</td></tr>
   </table></div>
 </section>
 
-<footer>Trace AR · index.html, about.html, guide.html, code.html, debug.html, site.css, sw.js, manifest.webmanifest, icons/ · This page: docs/design.html · Licensed under the GNU GPL v3 · Written from the code as of 29 Nov 2026 (Debug share with voice call, the Debug viewer; gap-free flat patches).</footer>
+<footer>Trace AR · index.html, about.html, guide.html, code.html, debug.html, debug-config.js, site.css, sw.js, manifest.webmanifest, icons/ · This page: docs/design.html · Licensed under the GNU GPL v3 · Written from the code as of 29 Nov 2026 (Debug share with voice call and relay, the Debug viewer; gap-free flat patches).</footer>
 </main>
 </div>
 

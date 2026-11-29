@@ -61,6 +61,7 @@
 { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
 </script>
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="debug-config.js"></script>
 </head>
 <body>
 <nav class="top">
@@ -117,6 +118,14 @@
           <button id="bDisconnect" disabled>Disconnect</button>
         </div>
         <p class="note" id="conn" style="margin:10px 0 0"><span class="dot"></span>Not connected</p>
+        <details style="margin-top:10px">
+          <summary class="note" style="cursor:pointer">Connection settings (relay)</summary>
+          <p class="note" style="margin:6px 0">A relay (TURN) carries the share when the two networks can't connect directly. A relay is built in; enter your own Metered TURN app and credential API key to use that instead. Saved in this browser only.</p>
+          <input type="text" id="relayApp" placeholder="yourapp.metered.live" autocomplete="off" spellcheck="false" style="width:100%;text-transform:none;letter-spacing:0;font-size:15px">
+          <input type="password" id="relayKey" placeholder="TURN credential API key" autocomplete="off" spellcheck="false" style="width:100%;margin-top:6px;text-transform:none;letter-spacing:0;font-size:15px">
+          <div class="row"><button id="relaySave">Save</button><button id="relayReset">Use the built-in relay</button></div>
+          <p class="note" id="relayInfo" style="margin:6px 0 0"></p>
+        </details>
       </section>
 
       <section class="card">
@@ -354,7 +363,32 @@ drawList();
 let peer = null, conn = null, call = null, endReason = '';
 function setConn(cls, txt) { $('conn').innerHTML = `<span class="dot ${cls}"></span>${txt}`; }
 function normCode(v) { return v.toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^TRC/, '').slice(0, 4); }
-function connect() {
+function showRelay() {
+  const R = window.TraceRelay;
+  if (!R) { $('relayInfo').textContent = 'Relay settings unavailable (debug-config.js did not load).'; return; }
+  const r = R.get();
+  $('relayApp').value = r.custom ? r.app : ''; $('relayKey').value = r.custom ? r.key : '';
+  $('relayInfo').textContent = r.custom ? 'Using your relay: ' + r.app : 'Using the built-in relay (' + R.DEFAULT.app + ').';
+}
+$('relaySave').onclick = () => {
+  const app = $('relayApp').value.trim(), key = $('relayKey').value.trim();
+  if (!app || !key) { $('relayInfo').textContent = 'Enter both the relay address and the key, or use the built-in relay.'; return; }
+  window.TraceRelay.set({ app, key }); showRelay();
+};
+$('relayReset').onclick = () => { window.TraceRelay && window.TraceRelay.set(null); showRelay(); };
+showRelay();
+let route = null;
+function checkRoute() {
+  const pc = (call && call.peerConnection) || (conn && conn.peerConnection);
+  if (!pc || !window.TraceRelay) return;
+  window.TraceRelay.routeOf(pc).then((r) => {
+    if (!r || r === route || !conn) return;
+    route = r;
+    if ($('conn').textContent.startsWith('Connected')) setConn('on', 'Connected · ' + (r === 'relay' ? 'via relay' : 'direct') + (hello && !hello.cam ? ' · no camera video (data only)' : ''));
+  }).catch(() => {});
+}
+setInterval(checkRoute, 2000);
+async function connect() {
   const code = normCode($('code').value), pin = $('pin').value.replace(/\D/g, '');
   if (code.length !== 4 || pin.length !== 4) { setConn('bad', 'Enter the 4-character code and 4-digit PIN from the headset panel'); return; }
   if (!window.Peer) { setConn('bad', 'Couldn’t load PeerJS — check your internet connection'); return; }
@@ -363,16 +397,21 @@ function connect() {
   try { ensureAudio(); if (actx.state === 'suspended') actx.resume(); } catch {}
   setConn('wait', 'Connecting…');
   $('bConnect').disabled = true; $('bDisconnect').disabled = false;
-  peer = new window.Peer({ debug: 0 });
+  route = null;
+  let ice = null;
+  try { ice = window.TraceRelay ? await window.TraceRelay.iceServers() : null; }
+  catch (e) { console.warn('Relay not available:', e.message); setConn('wait', 'Connecting… (relay unavailable: direct only)'); }
+  peer = new window.Peer({ debug: 0, ...(ice ? { config: { iceServers: ice } } : {}) });
   peer.on('open', () => {
     conn = peer.connect('tracear-dbg-' + code.toLowerCase(), { reliable: true });
     conn.on('open', () => { setConn('wait', 'Checking PIN…'); conn.send({ type: 'auth', pin }); });
     conn.on('data', onData);
     conn.on('close', () => { if (!endReason) setConn('bad', 'The headset ended the share'); cleanup(); });
-    conn.on('error', (e) => setConn('bad', 'Connection error: ' + e.type));
+    conn.on('error', (e) => setConn('bad', window.TraceRelay ? window.TraceRelay.explain(e.type) : 'Connection error: ' + e.type));
   });
   peer.on('call', (c) => {
     call = c;
+    c.on('error', (e) => setConn('bad', window.TraceRelay ? window.TraceRelay.explain(e.type) : 'Connection error: ' + e.type));
     c.answer(silent ? new MediaStream([silent]) : undefined);
     c.on('stream', (st) => {
       const v = $('vid');
@@ -385,7 +424,7 @@ function connect() {
     });
   });
   peer.on('error', (e) => {
-    setConn('bad', e.type === 'peer-unavailable' ? 'No headset with that code is sharing right now' : 'Connection error: ' + e.type);
+    setConn('bad', window.TraceRelay ? window.TraceRelay.explain(e.type) : 'Connection error: ' + e.type);
     cleanup();
   });
 }
@@ -522,7 +561,7 @@ $('bRec').onclick = () => {
 $('bPack').onclick = () => {
   const { logs: _l, events: _e, ...h } = hello || {};
   const pack = { kind: 'trace-ar-debug-pack', savedAt: new Date().toISOString(), viewer: navigator.userAgent, headset: h,
-    image: imgInfo, alignment: S, lastState: last, events, logs };
+    image: imgInfo, alignment: S, route, lastState: last, events, logs };
   download(new Blob([JSON.stringify(pack, null, 2)], { type: 'application/json' }), `trace-ar-debug-${stamp()}.json`);
 };
 </script>
