@@ -1,0 +1,446 @@
+<!doctype html>
+<!--
+  Trace AR - project an image onto a real surface in Meta Quest passthrough and trace it.
+  Copyright (C) 2026 Suman Ghosh (https://github.com/sghosh37)
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Debug viewer · Trace AR</title>
+<meta name="description" content="Watch a Trace AR headset live, with its camera, overlay, state and log, to help debug.">
+<meta name="theme-color" content="#121212">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="site.css">
+<style>
+  main.wide { max-width:1400px; }
+  .layout { display:grid; grid-template-columns:minmax(0, 1fr) 340px; gap:16px; align-items:start; }
+  @media (max-width:900px) { .layout { grid-template-columns:minmax(0, 1fr); } }
+  .stage { position:relative; width:100%; aspect-ratio:4/3; background:#000; border-radius:12px; overflow:hidden; }
+  .stage video, .stage canvas.ov { position:absolute; inset:0; width:100%; height:100%; }
+  .stage video { object-fit:fill; }
+  .stage .empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--muted); text-align:center; padding:16px; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:8px; }
+  input[type=text] { font-size:18px; padding:9px 10px; border-radius:8px; border:1px solid #444; background:#0b0b0b; color:var(--fg); width:140px; text-transform:uppercase; letter-spacing:.08em; }
+  button { font-size:16px; padding:9px 14px; border-radius:8px; border:1px solid #444; background:#2a2a2a; color:var(--fg); cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#000; font-weight:700; }
+  button:disabled { opacity:.45; cursor:default; }
+  label.tg { display:flex; gap:6px; align-items:center; font-size:15px; }
+  .ctl { display:grid; grid-template-columns:110px 1fr 52px; gap:6px 8px; align-items:center; font-size:14px; margin-top:8px; }
+  .ctl input[type=range] { width:100%; }
+  .ctl output { color:var(--muted); text-align:right; }
+  table.st td { padding:4px 4px; font-size:14px; }
+  table.st td:first-child { color:var(--muted); width:42%; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:#666; margin-right:6px; }
+  .dot.on { background:#3ecf6e; } .dot.wait { background:#e0b030; } .dot.bad { background:#ff4d4d; }
+  .tabs { display:flex; gap:6px; margin-bottom:8px; }
+  .tabs button.on { background:#1f4f6b; border-color:#2b6a8f; }
+  .list { height:240px; overflow:auto; background:#0b0b0b; border:1px solid #2c2c2c; border-radius:8px; padding:6px 8px; font:13px/1.45 ui-monospace, monospace; }
+  .list div { white-space:pre-wrap; word-break:break-word; border-bottom:1px solid #1b1b1b; padding:2px 0; }
+  .list .warn { color:#ffb347; } .list .error { color:#ff7d7d; } .list .ev { color:#8fd0ff; }
+  .list .tm { color:#777; margin-right:8px; }
+  .note { color:var(--muted); font-size:14px; line-height:1.5; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+</script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+</head>
+<body>
+<nav class="top">
+  <a href="index.html" class="brand">Trace AR</a>
+  <a href="about.html">About</a>
+  <a href="guide.html">How to use it</a>
+  <a href="docs/design.html">Software design</a>
+  <a href="code.html">Software code</a>
+  <a href="debug.html" class="on">Debug viewer</a>
+  <a href="index.html">Open the app</a>
+</nav>
+<main class="wide">
+  <header>
+    <h1>Debug viewer</h1>
+    <p class="sub">Watch a Trace AR headset live to help find a problem. On the headset, press <b>Debug share</b> on the panel; type the code and PIN it shows.</p>
+  </header>
+
+  <div class="layout">
+    <div>
+      <div class="stage" id="stage">
+        <video id="vid" autoplay playsinline muted></video>
+        <canvas class="ov" id="ov"></canvas>
+        <div class="empty" id="empty">Not connected</div>
+      </div>
+      <div class="row">
+        <label class="tg"><input type="checkbox" id="tOverlay" checked> Overlay</label>
+        <label class="tg"><input type="checkbox" id="tWire"> Surface outline</label>
+        <label class="tg"><input type="checkbox" id="tGrid" checked> Calibration plane</label>
+        <span style="flex:1"></span>
+        <button id="bSnap" disabled>Snapshot</button>
+        <button id="bRec" disabled>Record</button>
+        <button id="bPack" disabled>Download debug pack</button>
+      </div>
+
+      <section class="card" style="margin-top:16px">
+        <div class="tabs">
+          <button id="tabEv" class="on">Timeline</button>
+          <button id="tabLog">Log</button>
+          <label class="tg" style="margin-left:auto"><input type="checkbox" id="errOnly"> Warnings and errors only</label>
+        </div>
+        <div class="list" id="list"></div>
+      </section>
+    </div>
+
+    <aside>
+      <section class="card">
+        <h2 style="font-size:18px">Connect</h2>
+        <div class="row">
+          <input type="text" id="code" placeholder="Code" maxlength="8" autocomplete="off">
+          <input type="text" id="pin" placeholder="PIN" maxlength="4" inputmode="numeric" autocomplete="off" style="width:90px">
+        </div>
+        <div class="row">
+          <button class="primary" id="bConnect">Connect</button>
+          <button id="bDisconnect" disabled>Disconnect</button>
+        </div>
+        <p class="note" id="conn" style="margin:10px 0 0"><span class="dot"></span>Not connected</p>
+      </section>
+
+      <section class="card">
+        <h2 style="font-size:18px">Overlay alignment</h2>
+        <p class="note" style="margin:0">The overlay is redrawn from the headset's position, so it sits a little off the camera image. Nudge it here; the settings are kept in this browser.</p>
+        <div class="ctl">
+          <span>Camera</span>
+          <select id="camSide" style="grid-column:span 2"><option value="-1">Left camera</option><option value="1">Right camera</option></select>
+          <span>Field of view</span><input type="range" id="fov" min="50" max="110" step="0.5"><output id="fovO"></output>
+          <span>Delay</span><input type="range" id="delay" min="0" max="400" step="10"><output id="delayO"></output>
+          <span>Left / right</span><input type="range" id="ox" min="-60" max="60" step="1"><output id="oxO"></output>
+          <span>Up / down</span><input type="range" id="oy" min="-60" max="60" step="1"><output id="oyO"></output>
+          <span>Tilt down</span><input type="range" id="pitch" min="-20" max="20" step="0.5"><output id="pitchO"></output>
+        </div>
+        <div class="row"><button id="bReset">Reset alignment</button></div>
+      </section>
+
+      <section class="card">
+        <h2 style="font-size:18px">Live state</h2>
+        <table class="st" id="state"></table>
+      </section>
+    </aside>
+  </div>
+</main>
+<footer class="foot">Debug share is view-only: the helper can't change anything on the headset. The headset shows a red <b>Debug share</b> strip on its panel the whole time it is sending. · <a href="https://github.com/sghosh37/trace-ar">Source</a></footer>
+
+<script type="module">
+import * as THREE from 'three';
+const $ = (id) => document.getElementById(id);
+
+// ---------- alignment settings (kept per browser) ----------
+const DEF = { side: -1, fov: 73, delay: 120, ox: 32, oy: -13, pitch: -6 };   // mm / degrees; Quest 3/3S camera geometry, approximate
+let S = { ...DEF };
+try { Object.assign(S, JSON.parse(localStorage.getItem('traceAR.debugAlign') || '{}')); } catch {}
+const saveS = () => { try { localStorage.setItem('traceAR.debugAlign', JSON.stringify(S)); } catch {} };
+function bindRange(id, key, fmt) {
+  const el = $(id), out = $(id + 'O');
+  const show = () => { out.textContent = fmt(S[key]); };
+  el.value = S[key]; show();
+  el.addEventListener('input', () => { S[key] = +el.value; show(); saveS(); });
+}
+bindRange('fov', 'fov', (v) => v + '°');
+bindRange('delay', 'delay', (v) => v + ' ms');
+bindRange('ox', 'ox', (v) => v + ' mm');
+bindRange('oy', 'oy', (v) => v + ' mm');
+bindRange('pitch', 'pitch', (v) => v + '°');
+$('camSide').value = String(S.side);
+$('camSide').addEventListener('change', () => { S.side = +$('camSide').value; saveS(); });
+$('bReset').addEventListener('click', () => {
+  S = { ...DEF, side: S.side };
+  for (const k of ['fov', 'delay', 'ox', 'oy', 'pitch']) { $(k).value = S[k]; $(k).dispatchEvent(new Event('input')); }
+});
+
+// ---------- overlay renderer (same projection shader as the headset) ----------
+const canvas = $('ov');
+const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, preserveDrawingBuffer: true });
+renderer.setClearColor(0x000000, 0);
+const scene = new THREE.Scene();
+const cam = new THREE.PerspectiveCamera(55, 4 / 3, 0.02, 50);
+cam.matrixAutoUpdate = false;
+const surface = new THREE.Group();
+surface.matrixAutoUpdate = false;
+scene.add(surface);
+const U = {
+  map: { value: null }, opacity: { value: 0.5 }, center: { value: new THREE.Vector2() }, rot: { value: 0 },
+  size: { value: new THREE.Vector2(0.21, 0.3) }, border: { value: 1 }, vis: { value: 1 },
+};
+const imgMat = new THREE.ShaderMaterial({
+  uniforms: U, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  vertexShader: `attribute vec2 pc; varying vec2 vPc;
+    void main() { vPc = pc; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `uniform sampler2D map; uniform float opacity; uniform vec2 center; uniform float rot; uniform vec2 size;
+    uniform float border; uniform float vis; varying vec2 vPc;
+    void main() {
+      vec2 d = vPc - center; float c = cos(rot), s = sin(rot);
+      vec2 r = vec2(c * d.x + s * d.y, -s * d.x + c * d.y);
+      vec2 uv = r / size + 0.5;
+      if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) discard;
+      vec4 col = texture2D(map, uv);
+      vec2 e = min(uv, 1.0 - uv) * size;
+      if (border > 0.5 && min(e.x, e.y) < 0.003) col = vec4(0.06, 0.37, 1.0, 1.0);
+      gl_FragColor = vec4(col.rgb, col.a * opacity * vis);
+      #include <colorspace_fragment>
+    }`,
+});
+const wireMat = new THREE.MeshBasicMaterial({ color: 0x4fa3ff, wireframe: true, transparent: true, opacity: 0.35, depthWrite: false });
+let imgMesh = null, wireMesh = null;
+// calibration plane (when the headset is calibrating)
+const gridGeo = (() => {
+  const v = [], H = 0.5, St = 0.05;
+  for (let a = -H; a <= H + 1e-6; a += St) v.push(a, -H, 0, a, H, 0, -H, a, 0, H, a, 0);
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(v), 3)); return g;
+})();
+const calGrid = new THREE.LineSegments(gridGeo, new THREE.LineBasicMaterial({ color: 0x5ce1e6, transparent: true, opacity: 0.6 }));
+calGrid.matrixAutoUpdate = false; calGrid.visible = false; scene.add(calGrid);
+
+const bytes = (x) => x instanceof ArrayBuffer ? x
+  : ArrayBuffer.isView(x) ? new Uint8Array(x.buffer, x.byteOffset, x.byteLength).slice().buffer : null;
+function setSurf(d) {
+  if (imgMesh) { surface.remove(imgMesh); surface.remove(wireMesh); imgMesh.geometry.dispose(); }
+  const pos = new Float32Array(bytes(d.positions)), pcs = new Float32Array(bytes(d.pcs)), idx = new Uint32Array(bytes(d.indices));
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('pc', new THREE.BufferAttribute(pcs, 2));
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  imgMesh = new THREE.Mesh(g, imgMat); imgMesh.frustumCulled = false;
+  wireMesh = new THREE.Mesh(g, wireMat); wireMesh.frustumCulled = false;
+  surface.add(imgMesh, wireMesh);
+}
+function setImg(d) {
+  const blob = new Blob([bytes(d.data)], { type: 'image/jpeg' });
+  const url = URL.createObjectURL(blob);
+  new THREE.TextureLoader().load(url, (tex) => {
+    tex.colorSpace = THREE.SRGBColorSpace;
+    if (U.map.value) U.map.value.dispose();
+    U.map.value = tex;
+    URL.revokeObjectURL(url);
+  });
+  imgInfo = d.name;
+}
+
+// ---------- state from the headset ----------
+let hello = null, imgInfo = '', last = null;
+const buf = [];                         // { at, s } by arrival time
+const events = [], logs = [];
+function onState(s) {
+  buf.push({ at: performance.now(), s }); last = s;
+  while (buf.length > 120) buf.shift();
+}
+function stateAt(t) {
+  let best = null;
+  for (const e of buf) { if (e.at <= t) best = e; else break; }
+  return (best || buf[0] || {}).s || null;
+}
+const camOffset = new THREE.Matrix4();
+function render() {
+  requestAnimationFrame(render);
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * devicePixelRatio) || canvas.height !== Math.round(h * devicePixelRatio)) { renderer.setPixelRatio(devicePixelRatio); renderer.setSize(w, h, false); }
+  renderer.clear();
+  const s = stateAt(performance.now() - S.delay);
+  if (!s || !s.head) return;
+  // camera pose = head pose x fixed headset-camera offset
+  const aspect = w / Math.max(1, h);
+  cam.fov = 2 * Math.atan(Math.tan((S.fov * Math.PI / 180) / 2) / aspect) * 180 / Math.PI;
+  cam.aspect = aspect; cam.updateProjectionMatrix();
+  camOffset.makeRotationX(S.pitch * Math.PI / 180).setPosition(S.side * S.ox / 1000, S.oy / 1000, -0.075);
+  cam.matrix.fromArray(s.head).multiply(camOffset);
+  cam.matrixWorld.copy(cam.matrix); cam.matrixWorldInverse.copy(cam.matrix).invert();
+  surface.matrix.fromArray(s.surf); surface.matrixWorld.copy(surface.matrix);
+  surface.updateMatrixWorld(true);
+  const showImg = $('tOverlay').checked && s.surfVisible && imgMesh && U.map.value;
+  if (imgMesh) {
+    imgMesh.visible = !!showImg; wireMesh.visible = $('tWire').checked && s.surfVisible;
+    imgMesh.position.z = wireMesh.position.z = s.height || 0;
+  }
+  U.center.value.set(s.center[0], s.center[1]); U.rot.value = s.rot;
+  U.size.value.set(s.size[0], s.size[1]); U.opacity.value = s.opacity; U.vis.value = s.vis; U.border.value = s.border;
+  calGrid.visible = false;
+  if ($('tGrid').checked && s.calib && s.calib.plane) {
+    const c = new THREE.Vector3().fromArray(s.calib.plane.c), n = new THREE.Vector3().fromArray(s.calib.plane.n);
+    let x = new THREE.Vector3(1, 0, 0).addScaledVector(n, -n.x); if (x.lengthSq() < 1e-4) x.set(0, 0, 1).addScaledVector(n, -n.z);
+    x.normalize(); const y = new THREE.Vector3().crossVectors(n, x);
+    calGrid.matrix.makeBasis(x, y, n).setPosition(c); calGrid.matrixWorld.copy(calGrid.matrix); calGrid.visible = true;
+  }
+  renderer.render(scene, cam);
+  if (recCtx) { recCtx.drawImage($('vid'), 0, 0, recCanvas.width, recCanvas.height); recCtx.drawImage(canvas, 0, 0, recCanvas.width, recCanvas.height); }
+}
+requestAnimationFrame(render);
+
+// ---------- state table ----------
+const yes = (v) => v ? 'yes' : 'no';
+function fmtPos(m) { return m ? `${m[12].toFixed(2)}, ${m[13].toFixed(2)}, ${m[14].toFixed(2)} m` : '—'; }
+function drawState() {
+  const s = last;
+  const rows = !s ? [['Status', 'waiting for the headset…']] : [
+    ['Mode', s.mode + (s.mode === 'scan' ? ' · ' + s.scanTool : '') + (s.freeMode ? ' · floating' : '')],
+    ['Locked', yes(s.locked)],
+    ['Tracking', s.emulated ? 'LOST (emulated position)' : s.trackingResync ? 'resyncing after a break' : 'ok'],
+    ['Anchor', yes(s.anchor) + (s.resumeFind ? ' · finding saved anchor…' : '')],
+    ['Head', fmtPos(s.head)],
+    ['Surface', (s.surfVisible ? 'shown' : 'hidden') + ' · ' + fmtPos(s.surf) + (s.surfFlat ? ' · flat' : ' · curved')],
+    ['Image', (s.imgName || '—') + ` · ${s.widthCm} cm wide`],
+    ['Opacity / rotation', Math.round(s.opacity * 100) + '% · ' + Math.round(s.rot * 180 / Math.PI) + '°'],
+    ['Height offset', Math.round((s.height || 0) * 1000) + ' mm'],
+    ['Blink', s.blinkOn ? s.blinkRate + '/s' : 'off'],
+    ['Grab', (s.grab ? 'holding' : '—') + ' · Grab ' + (s.grabMode ? 'On' : 'Off') + ' · Steady ' + s.steady],
+    ['Calibrate', s.calib ? `${s.calib.kind === 'v' ? 'wall' : 'desk'} · ${s.calib.points} point(s)${s.calib.plane ? ' · plane ready' : ''}` : '—'],
+    ['Controller offset', s.deskOffsetMm + ' mm'],
+    ['Frame rate', s.fps + ' fps'],
+    ['Panel', s.panelVisible ? 'shown' : 'hidden'],
+    ['Inputs', (s.inputs || []).join(', ') || '—'],
+    ['Camera', hello && hello.cam ? `${hello.cam.label} · ${hello.cam.settings.width || '?'}×${hello.cam.settings.height || '?'} @${Math.round(hello.cam.settings.frameRate || 0)}` : 'not sent'],
+    ['Browser', hello ? (hello.ua.match(/OculusBrowser\/[\d.]+/) || [hello.ua.slice(0, 60)])[0] : '—'],
+  ];
+  $('state').innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${String(v).replace(/</g, '&lt;')}</td></tr>`).join('');
+}
+setInterval(drawState, 250);
+drawState();
+
+// ---------- timeline / log ----------
+let tab = 'ev';
+const tm = (t) => new Date(t).toLocaleTimeString([], { hour12: false });
+function drawList() {
+  const el = $('list'), errOnly = $('errOnly').checked;
+  const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 20;
+  const items = tab === 'ev' ? events.map((e) => ({ t: e.t, cls: 'ev', txt: `[${e.kind}] ${e.msg}` }))
+                             : logs.filter((l) => !errOnly || l.level === 'warn' || l.level === 'error').map((l) => ({ t: l.t, cls: l.level, txt: l.msg }));
+  el.innerHTML = items.slice(-500).map((i) => `<div class="${i.cls}"><span class="tm">${tm(i.t)}</span>${i.txt.replace(/</g, '&lt;')}</div>`).join('') || '<div class="tm">Nothing yet</div>';
+  if (atEnd) el.scrollTop = el.scrollHeight;
+}
+$('tabEv').onclick = () => { tab = 'ev'; $('tabEv').classList.add('on'); $('tabLog').classList.remove('on'); drawList(); };
+$('tabLog').onclick = () => { tab = 'log'; $('tabLog').classList.add('on'); $('tabEv').classList.remove('on'); drawList(); };
+$('errOnly').onchange = drawList;
+let listDirty = false;
+setInterval(() => { if (listDirty) { listDirty = false; drawList(); } }, 300);
+drawList();
+
+// ---------- connection ----------
+let peer = null, conn = null, call = null, endReason = '';
+function setConn(cls, txt) { $('conn').innerHTML = `<span class="dot ${cls}"></span>${txt}`; }
+function normCode(v) { return v.toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^TRC/, '').slice(0, 4); }
+function connect() {
+  const code = normCode($('code').value), pin = $('pin').value.replace(/\D/g, '');
+  if (code.length !== 4 || pin.length !== 4) { setConn('bad', 'Enter the 4-character code and 4-digit PIN from the headset panel'); return; }
+  if (!window.Peer) { setConn('bad', 'Couldn’t load PeerJS — check your internet connection'); return; }
+  disconnect(true);
+  endReason = '';
+  setConn('wait', 'Connecting…');
+  $('bConnect').disabled = true; $('bDisconnect').disabled = false;
+  peer = new window.Peer({ debug: 0 });
+  peer.on('open', () => {
+    conn = peer.connect('tracear-dbg-' + code.toLowerCase(), { reliable: true });
+    conn.on('open', () => { setConn('wait', 'Checking PIN…'); conn.send({ type: 'auth', pin }); });
+    conn.on('data', onData);
+    conn.on('close', () => { if (!endReason) setConn('bad', 'The headset ended the share'); cleanup(); });
+    conn.on('error', (e) => setConn('bad', 'Connection error: ' + e.type));
+  });
+  peer.on('call', (c) => {
+    call = c; c.answer();
+    c.on('stream', (st) => { $('vid').srcObject = st; $('empty').style.display = 'none'; });
+  });
+  peer.on('error', (e) => {
+    setConn('bad', e.type === 'peer-unavailable' ? 'No headset with that code is sharing right now' : 'Connection error: ' + e.type);
+    cleanup();
+  });
+}
+function onData(d) {
+  if (!d || !d.type) return;
+  switch (d.type) {
+    case 'denied': endReason = d.reason || 'Refused'; setConn('bad', endReason + ' — check the PIN on the headset panel'); cleanup(); break;
+    case 'hello':
+      hello = d;
+      events.length = 0; logs.length = 0;
+      events.push(...(d.events || [])); logs.push(...(d.logs || []));
+      listDirty = true;
+      setConn('on', 'Connected' + (d.cam ? '' : ' · the headset is not sending camera video (data only)'));
+      if (!d.cam) { $('empty').textContent = 'No camera video from the headset (camera not allowed). The overlay is still drawn from its position.'; }
+      if (d.cam && /camera 2/i.test(d.cam.label || '') && !localStorage.getItem('traceAR.debugAlign')) { S.side = 1; $('camSide').value = '1'; }
+      for (const b of ['bSnap', 'bRec', 'bPack']) $(b).disabled = false;
+      break;
+    case 's': onState(d); break;
+    case 'surf': setSurf(d); break;
+    case 'img': setImg(d); break;
+    case 'ev': events.push(d); if (events.length > 1000) events.shift(); listDirty = true; break;
+    case 'log': logs.push(d); if (logs.length > 2000) logs.shift(); listDirty = true; break;
+    case 'bye': endReason = 'stopped'; setConn('bad', 'The headset stopped sharing'); cleanup(); break;
+  }
+}
+function cleanup() {
+  $('bConnect').disabled = false; $('bDisconnect').disabled = true;
+  try { call && call.close(); } catch {}
+  call = null;
+}
+function disconnect(silent) {
+  try { conn && conn.close(); } catch {}
+  try { call && call.close(); } catch {}
+  try { peer && peer.destroy(); } catch {}
+  peer = conn = call = null;
+  $('vid').srcObject = null; $('empty').style.display = ''; $('empty').textContent = 'Not connected';
+  buf.length = 0; last = null;
+  if (!silent) setConn('', 'Not connected');
+  cleanup();
+}
+$('bConnect').onclick = connect;
+$('bDisconnect').onclick = () => disconnect(false);
+for (const id of ['code', 'pin']) $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') connect(); });
+const qs = new URLSearchParams(location.search);
+if (qs.get('code')) $('code').value = qs.get('code');
+
+// ---------- snapshot, recording, debug pack ----------
+function composite(w, h) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d');
+  x.fillStyle = '#000'; x.fillRect(0, 0, w, h);
+  if ($('vid').videoWidth) x.drawImage($('vid'), 0, 0, w, h);
+  x.drawImage(canvas, 0, 0, w, h);
+  return c;
+}
+function download(blob, name) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+const stamp = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+$('bSnap').onclick = () => {
+  const v = $('vid'); const w = v.videoWidth || 1280, h = v.videoHeight || 960;
+  composite(w, h).toBlob((b) => download(b, `trace-ar-snapshot-${stamp()}.png`), 'image/png');
+};
+let rec = null, recCanvas = null, recCtx = null, recChunks = [];
+$('bRec').onclick = () => {
+  if (rec) { rec.stop(); return; }
+  const v = $('vid');
+  recCanvas = document.createElement('canvas'); recCanvas.width = v.videoWidth || 1280; recCanvas.height = v.videoHeight || 960;
+  recCtx = recCanvas.getContext('2d');
+  recChunks = [];
+  rec = new MediaRecorder(recCanvas.captureStream(30), { mimeType: MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm' });
+  rec.ondataavailable = (e) => e.data.size && recChunks.push(e.data);
+  rec.onstop = () => { download(new Blob(recChunks, { type: 'video/webm' }), `trace-ar-recording-${stamp()}.webm`); rec = null; recCtx = null; $('bRec').textContent = 'Record'; };
+  rec.start(1000);
+  $('bRec').textContent = '■ Stop recording';
+};
+$('bPack').onclick = () => {
+  const { logs: _l, events: _e, ...h } = hello || {};
+  const pack = { kind: 'trace-ar-debug-pack', savedAt: new Date().toISOString(), viewer: navigator.userAgent, headset: h,
+    image: imgInfo, alignment: S, lastState: last, events, logs };
+  download(new Blob([JSON.stringify(pack, null, 2)], { type: 'application/json' }), `trace-ar-debug-${stamp()}.json`);
+};
+</script>
+</body>
+</html>

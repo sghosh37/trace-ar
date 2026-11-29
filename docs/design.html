@@ -138,6 +138,7 @@ a { color: var(--accent); }
     <li><a href="#blink">Blink</a></li>
     <li><a href="#sleep">Sleep, wake &amp; Resume</a></li>
     <li><a href="#panel">Control panel</a></li>
+    <li><a href="#debug">Debug share</a></li>
     <li><a href="#limits">Known limits</a></li>
   </ol>
 </nav>
@@ -181,7 +182,7 @@ flowchart LR
     <li><b>Resume tracing:</b> shown at the top when a locked tracing was saved (image name and how long ago). One press opens the headset straight into the locked image, back on the same place on your paper. <b>Forget this tracing</b> removes it.</li>
     <li><b>Start tracing (select a surface):</b> opens the headset view at the surface-selection step. An image is optional here, because it can be picked inside the headset.</li>
     <li><b>Image library:</b> every picked image is saved inside the app (IndexedDB), up to 60, newest first. The in-headset <b>Image</b> gallery shows them six to a page. When the app is served from the PC, it also lists an <code>images/</code> folder.</li>
-    <li><b>Website pages:</b> <code>index.html</code> is the app's start screen (image picker, Resume card, Start tracing). Separate pages share <code>site.css</code> and a top bar: <b>About</b> (<code>about.html</code>), <b>How to use it</b> (<code>guide.html</code>), <b>Software design</b> (this document) and <b>Software code</b> (<code>code.html</code>: files, how to run it yourself, licence and the GitHub link). The installed app still opens straight on the start screen.</li>
+    <li><b>Website pages:</b> <code>index.html</code> is the app's start screen (image picker, Resume card, Start tracing). Separate pages share <code>site.css</code> and a top bar: <b>About</b> (<code>about.html</code>), <b>How to use it</b> (<code>guide.html</code>), <b>Software design</b> (this document) and <b>Software code</b> (<code>code.html</code>: files, how to run it yourself, licence and the GitHub link), and the <b>Debug viewer</b> (<code>debug.html</code>, section 14). The installed app still opens straight on the start screen.</li>
     <li><b>Install &amp; offline:</b> a web app manifest and a service worker. App files load network-first, so updates arrive, and fall back to the cache when offline. three.js is cached first, because it never changes.</li>
   </ul>
 </section>
@@ -236,6 +237,7 @@ flowchart LR
     <li><b>Grid:</b> step = max(5 mm, extent ÷ 80). Each node takes the median height of the points nearest it.</li>
     <li><b>Valid area:</b> inside the lasso, plus half a grid step. Without a lasso, within 2.5 cm of a sample.</li>
     <li><b>Gaps</b> are filled from neighbours, then the field is smoothed three times with a 3×3 average.</li>
+    <li><b>Flat patches</b> (Quick flat, Calibrate) are built from synthetic samples every 2 cm. That is denser than the 2.5 cm coverage radius on the 1.5 cm grid, so the patch has no gaps. (At the earlier 5 cm spacing, a thin row of triangles went missing every 15–20 cm and showed as a transparent stripe across the image; the Debug viewer revealed it.)</li>
   </ul>
   <p class="why">Tested in simulation: a mug-shaped surface came out within about 0.3 mm inside the lasso and about 2 mm at its edge.</p>
 </section>
@@ -419,7 +421,8 @@ sequenceDiagram
     <tr><td class="num">2</td><td>Left · Right · Up · Down (glide) · Raise · Lower</td><td>Same six buttons in 1 mm steps</td></tr>
     <tr><td class="num">3</td><td>Size − · Size + · Turn left · Turn right</td><td>Shown but disabled</td></tr>
     <tr><td class="num">4</td><td>Lock · Reset · Lay flat (floating only) · Calibrate (flat surfaces) · Rescan / Edit shape / Surface…</td><td>Hold to unlock · Calibrate desk</td></tr>
-    <tr><td class="num">5</td><td colspan="2">Grab: On/Off · Image · Hide · Quit (Image is disabled while locked)</td></tr>
+    <tr><td class="num">5</td><td colspan="2">Grab: On/Off · Image · Debug share / Stop share · Hide · Quit (Image is disabled while locked). In Step 1: Image · Steady · Debug share · Hide · Quit</td></tr>
+    <tr><td class="num">strip</td><td colspan="2">While sharing: red dot · Code · PIN · number of viewers (section 14)</td></tr>
   </table></div>
   <h3>Panel layout in Calibrate</h3>
   <div class="tbl"><table>
@@ -431,8 +434,65 @@ sequenceDiagram
   </table></div>
 </section>
 
+<section id="debug">
+  <h2><span class="n">14</span>Debug share</h2>
+  <p>A helper can watch the headset live from a PC or phone, anywhere on the internet, to find a problem. The final image the wearer sees (passthrough with the overlay) is composed by the Quest system and no app can read it, so the helper's page <b>rebuilds</b> it: the headset sends its own camera video plus the app's state, and the viewer draws the overlay on top.</p>
+  <div class="diagram"><div class="cap">How a debug share connects</div>
+<pre class="mermaid">
+sequenceDiagram
+  participant H as Headset (Trace AR)
+  participant B as PeerJS introducer
+  participant V as Helper (debug.html)
+  H->>H: Debug share pressed: camera permission, code + PIN
+  H->>B: register tracear-dbg-code
+  V->>B: connect to tracear-dbg-code
+  B-->>V: connected (direct WebRTC from here on)
+  V->>H: auth with PIN
+  alt wrong PIN or 3 viewers already
+    H-->>V: denied, closed
+  else PIN ok
+    H-->>V: hello (browser, camera, log and timeline so far)
+    H-->>V: camera video call
+    H-->>V: surface mesh, image (once each)
+    loop about 30 times a second
+      H-->>V: head pose, surface pose, image settings, mode, lock, tracking
+    end
+    H-->>V: events and log lines as they happen
+  end
+</pre></div>
+  <h3>On the headset</h3>
+  <ul>
+    <li><b>Start:</b> <b>Debug share</b> on the panel's bottom row (Step 1 and the map step). The press itself asks for the camera, so the Quest's permission prompt counts as the user's gesture. It uses an outward-facing headset camera ("camera 1/2, facing back"), 640×480 at up to 30 fps; never the inward avatar camera.</li>
+    <li><b>Code and PIN:</b> a 4-character code (no look-alike letters) and a 4-digit PIN, shown in a red strip at the bottom of the panel for the whole share, with the number of viewers. The "Show panel" chip gets a red border while sharing, so it is never on unnoticed.</li>
+    <li><b>Without camera permission</b> it still shares everything except video ("camera blocked: data only").</li>
+    <li><b>Stop:</b> <b>Stop share</b>, Quit, or the session ending. The camera is released and viewers are told.</li>
+    <li><b>Cost:</b> the video is the raw camera stream, encoded by the Quest's hardware; the state is a small message every 33 ms. Nothing is composited on the headset.</li>
+  </ul>
+  <h3>What is sent</h3>
+  <div class="tbl"><table>
+    <tr><th>Message</th><th>When</th><th>Contents</th></tr>
+    <tr><td><code>hello</code></td><td>On connect</td><td>Browser, URL, camera label and settings, the last 400 log lines and 300 events</td></tr>
+    <tr><td>video</td><td>Continuous</td><td>The headset camera</td></tr>
+    <tr><td><code>surf</code></td><td>When the surface changes</td><td>Mesh positions, projector coordinates and triangles</td></tr>
+    <tr><td><code>img</code></td><td>When the image changes</td><td>The image as JPEG, at most 1024 px</td></tr>
+    <tr><td><code>s</code></td><td>~30 / s</td><td>Head and eye pose, surface pose, image centre / turn / size / opacity / blink / height, mode, lock, anchor, tracking, calibration, frame rate, inputs</td></tr>
+    <tr><td><code>ev</code>, <code>log</code></td><td>As they happen</td><td>Timeline (session, image, surface, lock / unlock, tracking break, Resume found / not found, calibrate, viewers) and every console message and uncaught error</td></tr>
+  </table></div>
+  <h3>The viewer (debug.html)</h3>
+  <ul>
+    <li><b>Connect</b> with the code and PIN. A wrong PIN is refused; at most three viewers.</li>
+    <li><b>Video with overlay:</b> the same projection shader as the headset, drawn with three.js from the headset's pose. The camera is a few centimetres from the eyes, so the overlay is placed from an approximate camera model: offset 32 mm sideways, 13 mm down, 75 mm forward, tilted 6° down, 73° wide. <b>Overlay alignment</b> sliders (camera side, field of view, offsets, tilt, delay) nudge it; they are kept per browser. Toggles: overlay, surface outline, calibration plane.</li>
+    <li><b>Live state</b> table, <b>Timeline</b> and <b>Log</b> (with a warnings-only filter).</li>
+    <li><b>Snapshot</b> (PNG of video plus overlay), <b>Record</b> (WebM) and <b>Download debug pack</b> (JSON: headset info, last state, timeline, log, alignment).</li>
+    <li><b>View-only:</b> the viewer can't change anything on the headset. Remote control is planned as a later step.</li>
+  </ul>
+  <h3>Connection</h3>
+  <p>Both pages use <a href="https://peerjs.com/">PeerJS</a> (1.5.4, from jsDelivr) and its free public server only to find each other; video and data then go directly between the two browsers over WebRTC. No server to run, so the site still works on GitHub Pages. Some strict networks (office firewalls, some mobile data) block direct connections; those would need a relay (TURN) server.</p>
+  <p class="why">Privacy: the camera is only on while the red strip shows, only someone with the code <i>and</i> PIN can watch, and nothing is stored anywhere except what the helper chooses to save.</p>
+</section>
+
 <section id="limits">
-  <h2><span class="n">14</span>Known limits</h2>
+  <h2><span class="n">15</span>Known limits</h2>
   <div class="tbl"><table>
     <tr><th>Limit</th><th>Cause</th><th>What helps</th></tr>
     <tr><td>Image seems to slide when you tilt your head</td><td>Depth error: the surface sits a few mm above or below the paper (parallax)</td><td>Calibrate desk with the controller; Raise / Lower until head sway shows no slide</td></tr>
@@ -440,11 +500,13 @@ sequenceDiagram
     <tr><td>Paper wobbles when your hand moves in</td><td>The Quest rebuilds passthrough from its own depth guess, which bends around your hand</td><td>Platform limit. Even lighting; get the height right</td></tr>
     <tr><td>Small objects not in Detect</td><td>Detect only knows what Space Setup recorded</td><td>Lasso or Sweep</td></tr>
     <tr><td>Image off or gone after waking</td><td>The headset re-estimated the room; an automatic correction over 15 cm is ignored as a likely glitch</td><td>Hold Unlock and re-place</td></tr>
+    <tr><td>Debug viewer overlay a little off the camera image</td><td>The camera sits a few cm from the eyes and its exact lens model isn't available to web pages; video lags the pose data</td><td>Overlay alignment sliders (kept per browser); use the Live state numbers for exact values</td></tr>
+    <tr><td>Debug share won't connect</td><td>A network blocks direct WebRTC connections, or the PeerJS service is unreachable</td><td>Try another network (e.g. home Wi-Fi on both ends)</td></tr>
     <tr><td>Session ended (long sleep)</td><td>The Quest Browser closes the immersive session</td><td>Resume tracing on the start page; if the anchor isn't found, carry the image back and lock</td></tr>
   </table></div>
 </section>
 
-<footer>Trace AR · index.html, about.html, guide.html, code.html, site.css, sw.js, manifest.webmanifest, icons/ · This page: docs/design.html · Licensed under the GNU GPL v3 · Written from the code as of 3 Nov 2026 (desk calibration with the controller; moving and turning with the wrist).</footer>
+<footer>Trace AR · index.html, about.html, guide.html, code.html, debug.html, site.css, sw.js, manifest.webmanifest, icons/ · This page: docs/design.html · Licensed under the GNU GPL v3 · Written from the code as of 29 Nov 2026 (Debug share and the Debug viewer; gap-free flat patches).</footer>
 </main>
 </div>
 

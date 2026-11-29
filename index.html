@@ -106,6 +106,24 @@
 <footer class="foot">Trace AR is free software under the <a href="https://www.gnu.org/licenses/gpl-3.0.html">GNU GPL v3</a> or later · © 2026 Suman Ghosh · three.js is MIT licensed · <a href="https://github.com/sghosh37/trace-ar">Source</a></footer>
 
 <script type="module">
+// ---- debug log capture (sent to a helper during Debug share; kept in memory only) ----
+const dbgLog = [], dbgEvents = [];
+const DBG_LOG_MAX = 400, DBG_EV_MAX = 300;
+function dbgPush(list, max, item) { list.push(item); if (list.length > max) list.shift(); dbgSend && dbgSend(item.kind ? { type: 'ev', ...item } : { type: 'log', ...item }); }
+let dbgSend = null;
+const DBG = { on: false, starting: false, peer: null, code: '', pin: '', stream: null, cam: null,   // Debug share state
+  conns: new Set(), viewers: 0, msg: '', lastSend: 0, sentSurf: null, sentImg: null, fps: 0, token: 0 };
+for (const level of ['log', 'info', 'warn', 'error']) {
+  const orig = console[level].bind(console);
+  console[level] = (...a) => {
+    orig(...a);
+    try { dbgPush(dbgLog, DBG_LOG_MAX, { t: Date.now(), level, msg: a.map((x) => x instanceof Error ? x.stack || x.message : typeof x === 'object' ? JSON.stringify(x) : String(x)).join(' ').slice(0, 2000) }); } catch {}
+  };
+}
+addEventListener('error', (e) => console.error('Uncaught:', e.message, (e.filename || '') + ':' + (e.lineno || '')));
+addEventListener('unhandledrejection', (e) => console.error('Unhandled promise:', e.reason && (e.reason.stack || e.reason.message || e.reason)));
+function dbgEvent(kind, msg = '') { try { dbgPush(dbgEvents, DBG_EV_MAX, { t: Date.now(), kind, msg }); } catch {} }
+
 import * as THREE from 'three';
 
 const $ = (id) => document.getElementById(id);
@@ -213,8 +231,9 @@ function loadImage(url, name, onDone) {
     img.texture = tex;
     img.aspect = tex.image.height / tex.image.width;
     img.name = name;
+    dbgEvent('image', `Image loaded: ${name} (${tex.image.width}×${tex.image.height})`);
     onDone && onDone(true);
-  }, undefined, () => { setStatus('Could not load ' + name); onDone && onDone(false); });
+  }, undefined, () => { setStatus('Could not load ' + name); console.warn('Could not load image', name); onDone && onDone(false); });
 }
 
 $('file').addEventListener('change', async (e) => {
@@ -408,7 +427,7 @@ function buildSurface(points, rightHint, viewer, poly = null) {
 }
 
 // flat square surface at a hit point
-function flatSurface(p, nrm, rightHint, size = 1.2, step = 0.05) {
+function flatSurface(p, nrm, rightHint, size = 1.2, step = 0.02) {   // 2 cm: denser than the 1.5 cm mesh grid's coverage radius, so no gaps
   const pts = [];
   // synthesize a dense flat patch so buildSurface handles framing
   const n = nrm;
@@ -762,7 +781,7 @@ function setSurface(s) {
 }
 
 // ---------- floating control panel ----------
-const PW = 768, PH = 560;
+const PW = 768, PH = 600;           // bottom strip (y 560-600): Debug share status
 const PANEL_W = 0.40;
 const PANEL_H = PANEL_W * PH / PW;
 const canvas = document.createElement('canvas');
@@ -791,13 +810,14 @@ scene.add(chip);
 const CHIP_BTN = { id: 'show', label: 'Show panel', kind: 'tap', group: 'always' };
 let chipHover = null;
 function drawChip(hover) {
-  if (chipHover === hover) return;
-  chipHover = hover;
+  const k = hover + '|' + DBG.on;
+  if (chipHover === k) return;
+  chipHover = k;
   const c = chipCanvas.getContext('2d');
   c.clearRect(0, 0, 320, 110);
   c.fillStyle = hover ? '#4fa3ff' : 'rgba(30,40,60,0.9)';
   c.beginPath(); c.roundRect ? c.roundRect(4, 4, 312, 102, 40) : c.rect(4, 4, 312, 102); c.fill();
-  c.strokeStyle = '#4fa3ff'; c.lineWidth = 4; c.stroke();
+  c.strokeStyle = DBG.on ? '#ff4d4d' : '#4fa3ff'; c.lineWidth = DBG.on ? 8 : 4; c.stroke();
   c.fillStyle = hover ? '#001b33' : '#fff';
   c.font = 'bold 40px system-ui, sans-serif';
   c.textAlign = 'center'; c.textBaseline = 'middle';
@@ -862,10 +882,11 @@ const BTN_SCAN = [], BTN_MAP = [];
   a('t-detect', 'Detect', 318, 322, 141, 80, 'tap', 'scanidle');
   a('t-flat', 'Quick flat', 467, 322, 141, 80, 'tap', 'scanidle');
   a('t-calib', 'Calibrate', 616, 322, 132, 80, 'tap', 'scanidle');
-  a('image', 'Image', 20, 465, 175, 80, 'tap', 'always');
-  a('steady', 'Steady', 203, 465, 175, 80, 'tap', 'always');
-  a('hide', 'Hide', 386, 465, 175, 80, 'tap', 'always');
-  a('quit', 'Quit', 569, 465, 179, 80, 'tap', 'always');
+  a('image', 'Image', 20, 465, 141, 80, 'tap', 'always');
+  a('steady', 'Steady', 169, 465, 141, 80, 'tap', 'always');
+  a('share', 'Debug share', 318, 465, 141, 80, 'tap', 'always');
+  a('hide', 'Hide', 467, 465, 141, 80, 'tap', 'always');
+  a('quit', 'Quit', 616, 465, 132, 80, 'tap', 'always');
 }
 const BTN_CAL = [];
 {
@@ -908,10 +929,11 @@ const BTN_PICK = [];
   a('calib', 'Calibrate', 484, 375, 124, 80, 'tap', 'flat');
   a('rescan', 'Rescan', 616, 375, 132, 80, 'tap', 'adjust');
   a('calib2', 'Calibrate desk', 258, 375, 230, 80, 'tap', 'flat');   // same, shown while locked
-  a('grab', 'Grab', 20, 465, 175, 80, 'tap', 'always');
-  a('image', 'Image', 203, 465, 175, 80, 'tap', 'adjust');
-  a('hide', 'Hide', 386, 465, 175, 80, 'tap', 'always');
-  a('quit', 'Quit', 569, 465, 179, 80, 'tap', 'always');
+  a('grab', 'Grab', 20, 465, 141, 80, 'tap', 'always');
+  a('image', 'Image', 169, 465, 141, 80, 'tap', 'adjust');
+  a('share', 'Debug share', 318, 465, 141, 80, 'tap', 'always');
+  a('hide', 'Hide', 467, 465, 141, 80, 'tap', 'always');
+  a('quit', 'Quit', 616, 465, 132, 80, 'tap', 'always');
 }
 const LOCK_BTN = BTN_MAP.find((b) => b.id === 'lock');   // wider while locked ("Hold to unlock")
 // per-tool visibility in the scan panel
@@ -1025,7 +1047,7 @@ let panelKey = '';
 function drawPanel() {
   const hovered = new Set([...hoverBtn.values()].filter(Boolean));
   const pressedIds = new Set([...activeBtn.values()].map((a) => a.btn.id));
-  const key = [mode, calib ? [calib.kind, calib.pts.length, !!calib.plane, calib.msg].join() : '', Math.round(deskOffset * 1000), !!resumeFind, spotMsgUntil > performance.now() ? spotMsg : '', wakeNote && performance.now() - wakeNote < 15000, fineNudge.x, fineNudge.y, blinkRate, blinkOn, flashWarnUntil > performance.now(), blinkTrialUntil > performance.now() ? Math.floor(performance.now() / 80) : 0, Math.round(unlockHold * 20), Math.round(heightOffset * 1000), detObjs.size, detHover ? detHover.entry.label : '', detMsg, detAvailable, lassoEdit, !!lastLasso, freeMode, freeMode && layIsFlat(), steadyLevel, scanPts.length, scanTool, lassoPts.length, lassoClosed, !!sampling, sampling ? sampling.got : 0, snapNow, imgUniforms.opacity.value.toFixed(2), locked, grabMode, !!grab,
+  const key = [DBG.on, DBG.starting, DBG.code, DBG.viewers, DBG.msg, mode, calib ? [calib.kind, calib.pts.length, !!calib.plane, calib.msg].join() : '', Math.round(deskOffset * 1000), !!resumeFind, spotMsgUntil > performance.now() ? spotMsg : '', wakeNote && performance.now() - wakeNote < 15000, fineNudge.x, fineNudge.y, blinkRate, blinkOn, flashWarnUntil > performance.now(), blinkTrialUntil > performance.now() ? Math.floor(performance.now() / 80) : 0, Math.round(unlockHold * 20), Math.round(heightOffset * 1000), detObjs.size, detHover ? detHover.entry.label : '', detMsg, detAvailable, lassoEdit, !!lastLasso, freeMode, freeMode && layIsFlat(), steadyLevel, scanPts.length, scanTool, lassoPts.length, lassoClosed, !!sampling, sampling ? sampling.got : 0, snapNow, imgUniforms.opacity.value.toFixed(2), locked, grabMode, !!grab,
     thumbRev, galleryPage, img.name, gallery.length,
     [...hovered].map((b) => b.id).join(), [...pressedIds].join()].join('|');
   if (key === panelKey) return;
@@ -1203,6 +1225,7 @@ function drawPanel() {
     if (b.id === 'lock') bg = locked ? '#1f6b35' : (hov ? '#5a4a1f' : '#4a3d1a');
     if (b.id === 'grab' && grabMode && !hov) bg = '#1f4f6b';
     if (b.id === 'quit') bg = hov ? '#8a2b2b' : '#5c1f1f';
+    if (b.id === 'share' && (DBG.on || DBG.starting)) bg = hov ? '#a33' : '#8a1f1f';
     if (en && pressedIds.has(b.id)) bg = '#4fa3ff';
     if (b.group === 'tile') {
       const it = galleryItem(+b.id.slice(4));
@@ -1236,9 +1259,29 @@ function drawPanel() {
                 : b.id === 'steady' ? 'Steady: ' + STEADY[steadyLevel].name
                 : b.id === 'rescan' ? (freeMode ? 'Surface…' : lastLasso ? 'Edit shape' : 'Rescan')
                 : b.id === 'lay' ? (layIsFlat() ? 'Stand up' : 'Lay flat')
+                : b.id === 'share' ? (DBG.on || DBG.starting ? 'Stop share' : 'Debug share')
                 : b.label;
     while (fs > 16 && ctx.measureText(label).width > b.w - 14) { fs -= 2; ctx.font = 'bold ' + fs + 'px system-ui, sans-serif'; }
     ctx.fillText(label, b.x + b.w / 2, b.y + b.h / 2 + 2);
+  }
+  // bottom strip: Debug share status (always visible while sharing, so the camera is never sent unnoticed)
+  if (DBG.on || DBG.starting || DBG.msg) {
+    ctx.textAlign = 'left';
+    ctx.font = 'bold 24px system-ui, sans-serif';
+    let x = 24;
+    if (DBG.on) {
+      ctx.fillStyle = '#ff4d4d';
+      ctx.beginPath(); ctx.arc(x + 8, 578, 9, 0, Math.PI * 2); ctx.fill();
+      x += 28;
+      ctx.fillStyle = '#fff';
+      const t = `Debug share   Code ${DBG.code}   PIN ${DBG.pin}   ·   ${DBG.viewers} ${DBG.viewers === 1 ? 'viewer' : 'viewers'}`;
+      ctx.fillText(t, x, 579);
+      x += ctx.measureText(t).width + 16;
+      if (DBG.msg) { ctx.fillStyle = '#ffb347'; ctx.font = '20px system-ui, sans-serif'; ctx.fillText(DBG.msg, x, 579); }
+    } else {
+      ctx.fillStyle = DBG.starting ? '#ddd' : '#ffb347';
+      ctx.fillText(DBG.starting ? 'Debug share: starting…' : DBG.msg, x, 579);
+    }
   }
   panelTex.needsUpdate = true;
 }
@@ -1374,6 +1417,7 @@ function setLocked(v, src) {
   if (v && !locked) fineNudge.x = fineNudge.y = 0;
   if (v && !locked) { blinkOn = blinkRate > 0; blinkTrialUntil = performance.now() + 5000; blinkClock = 0; }   // highlight even if set to Off
   if (!v) { blinkOn = false; blinkTrialUntil = 0; imgUniforms.vis.value = 1; }
+  if (v !== locked) dbgEvent(v ? 'lock' : 'unlock', v ? 'Locked' : 'Unlocked');
   locked = v;
   if (!v) persistAsked = false;
   unlockHold = 0;
@@ -1608,6 +1652,7 @@ function toggleLayFlat() {
   reanchorRequest = true;
 }
 function enterMap(s, frame, ref, free = false) {
+  dbgEvent('map', free ? 'Floating image opened' : 'Surface mapped');
   setSurface(s);
   freeMode = free;
   mode = 'map';
@@ -1633,6 +1678,7 @@ let resumePending = false;
 async function startSession(kind, auto = false) {
   if (session) return;
   startMode = kind;
+  dbgEvent('session', 'Starting AR (' + kind + ')');
   savePrefs();
   widthM = Math.max(0.02, (+$('width').value || 21) / 100);
   imgUniforms.map.value = img.texture;
@@ -1800,6 +1846,7 @@ function pressButton(b, src) {
     case 'quit': if (session) session.end().catch(() => {}); break;
     case 'image': openPicker(); break;
     case 'hide': setPanelHidden(true); break;
+    case 'share': if (DBG.on || DBG.starting) stopShare('Debug share stopped'); else startShare(); break;
     case 'show': setPanelHidden(false); break;
     case 'steady':
       steadyLevel = (steadyLevel + 1) % STEADY.length;
@@ -1919,6 +1966,169 @@ function updateGrab() {
   const k = STEADY[steadyLevel].grab;
   imgUniforms.center.value.lerp(target, k);
   imgUniforms.rot.value += (grab.r0 + grab.turn - imgUniforms.rot.value) * k;
+}
+
+
+// ---------- Debug share: send the headset camera plus the app's state to a helper ----------
+// The final image the wearer sees (passthrough + overlay) can't be read by any app, so the helper's
+// viewer rebuilds it: this sends the raw headset camera video and, ~30 times a second, where the
+// head, surface and image are. The viewer (debug.html) draws the overlay on top. View-only.
+const PEERJS_URL = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';
+function loadPeerJS() {
+  if (window.Peer) return Promise.resolve();
+  return new Promise((res, rej) => {
+    const sc = document.createElement('script');
+    sc.src = PEERJS_URL; sc.onload = () => res(); sc.onerror = () => rej(new Error('PeerJS failed to load'));
+    document.head.appendChild(sc);
+  });
+}
+const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const randCode = () => Array.from(crypto.getRandomValues(new Uint8Array(4)), (v) => CODE_CHARS[v % CODE_CHARS.length]).join('');
+const randPin = () => String(1000 + (crypto.getRandomValues(new Uint16Array(1))[0] % 9000));
+const peerIdFor = (code) => 'tracear-dbg-' + code.toLowerCase();
+// the headset's outward cameras ("camera 1/2, facing back"); never the inward avatar camera
+async function openHeadsetCamera() {
+  const want = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30, max: 30 } };
+  let st = await navigator.mediaDevices.getUserMedia({ video: { ...want, facingMode: { ideal: 'environment' } }, audio: false });
+  const label = (st.getVideoTracks()[0] || {}).label || '';
+  if (!/back|environment|camera [12]/i.test(label)) {        // got the avatar/front camera: look for a passthrough one
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+    const back = devs.find((d) => /camera 1|back/i.test(d.label)) || devs.find((d) => /camera 2/i.test(d.label));
+    if (back) {
+      st.getTracks().forEach((t) => t.stop());
+      st = await navigator.mediaDevices.getUserMedia({ video: { ...want, deviceId: { exact: back.deviceId } }, audio: false });
+    }
+  }
+  return st;
+}
+function startShare() {
+  if (DBG.on || DBG.starting) return;
+  DBG.starting = true; DBG.msg = ''; DBG.viewers = 0;
+  const token = ++DBG.token;
+  // ask for the camera right away, inside the button press (counts as the user's gesture)
+  const camP = navigator.mediaDevices && navigator.mediaDevices.getUserMedia ? openHeadsetCamera() : Promise.reject(new Error('no camera API'));
+  Promise.allSettled([camP, loadPeerJS()]).then(([cam, lib]) => {
+    if (token !== DBG.token) { if (cam.status === 'fulfilled') cam.value.getTracks().forEach((t) => t.stop()); return; }
+    if (lib.status === 'rejected') { DBG.starting = false; DBG.msg = 'Debug share: no internet (could not load PeerJS)'; return; }
+    if (cam.status === 'fulfilled') {
+      DBG.stream = cam.value;
+      const tr = DBG.stream.getVideoTracks()[0];
+      DBG.cam = tr ? { label: tr.label, settings: tr.getSettings ? tr.getSettings() : {} } : null;
+    } else {
+      DBG.stream = null; DBG.cam = null;
+      console.warn('Debug share: camera not available —', cam.reason && cam.reason.message);
+    }
+    openPeer(token, 0);
+  });
+}
+function openPeer(token, tries) {
+  DBG.code = randCode(); DBG.pin = randPin();
+  const peer = new window.Peer(peerIdFor(DBG.code), { debug: 0 });
+  DBG.peer = peer;
+  peer.on('open', () => {
+    if (token !== DBG.token) return peer.destroy();
+    DBG.on = true; DBG.starting = false;
+    DBG.msg = DBG.stream ? '' : 'camera blocked: data only';
+    dbgEvent('share', 'Debug share started' + (DBG.stream ? ' (' + (DBG.cam && DBG.cam.label) + ')' : ' without camera'));
+  });
+  peer.on('error', (e) => {
+    if (token !== DBG.token) return;
+    if (e.type === 'unavailable-id' && tries < 4) { peer.destroy(); openPeer(token, tries + 1); return; }
+    console.warn('Debug share error:', e.type, e.message);
+    if (!DBG.on) { stopShare('Debug share: could not connect (' + e.type + ')'); return; }
+    DBG.msg = 'connection problem: ' + e.type;
+  });
+  peer.on('disconnected', () => { if (token === DBG.token && DBG.on) { DBG.msg = 'reconnecting…'; try { peer.reconnect(); } catch {} } });
+  peer.on('connection', (conn) => {
+    conn.on('data', (d) => {
+      if (!d || d.type !== 'auth' || conn.ok) return;
+      if (String(d.pin) !== DBG.pin || DBG.conns.size >= 3) {
+        conn.send({ type: 'denied', reason: DBG.conns.size >= 3 ? 'Too many viewers' : 'Wrong PIN' });
+        setTimeout(() => conn.close(), 300);
+        dbgEvent('viewer', 'Viewer refused (' + (DBG.conns.size >= 3 ? 'too many' : 'wrong PIN') + ')');
+        return;
+      }
+      conn.ok = true;
+      DBG.conns.add(conn); DBG.viewers = DBG.conns.size;
+      DBG.msg = DBG.stream ? '' : 'camera blocked: data only';
+      sendHello(conn);
+      if (DBG.stream) { try { conn.call = peer.call(conn.peer, DBG.stream); } catch (err) { console.warn('call failed', err); } }
+      dbgEvent('viewer', 'Viewer connected');
+      pulseAll(0.3, 60);
+    });
+    const drop = () => {
+      if (!DBG.conns.delete(conn)) return;
+      DBG.viewers = DBG.conns.size;
+      try { conn.call && conn.call.close(); } catch {}
+      dbgEvent('viewer', 'Viewer left');
+    };
+    conn.on('close', drop); conn.on('error', drop);
+  });
+}
+function stopShare(msg = '') {
+  DBG.token++;
+  for (const c of DBG.conns) { try { c.send({ type: 'bye' }); c.call && c.call.close(); c.close(); } catch {} }
+  DBG.conns.clear(); DBG.viewers = 0;
+  if (DBG.peer) { try { DBG.peer.destroy(); } catch {} }
+  if (DBG.stream) DBG.stream.getTracks().forEach((t) => t.stop());
+  if (DBG.on) dbgEvent('share', 'Debug share stopped');
+  DBG.peer = null; DBG.stream = null; DBG.on = false; DBG.starting = false;
+  DBG.sentSurf = null; DBG.sentImg = null;
+  DBG.msg = msg;
+  if (msg) setTimeout(() => { if (!DBG.on && DBG.msg === msg) DBG.msg = ''; }, 6000);
+}
+function pulseAll(v, ms) { if (session) for (const s of session.inputSources) pulse(s, v, ms); }
+dbgSend = (m) => { for (const c of DBG.conns) { try { c.send(m); } catch {} } };
+function sendHello(conn) {
+  conn.send({
+    type: 'hello', app: 'Trace AR', ua: navigator.userAgent, url: location.href, time: Date.now(),
+    cam: DBG.cam, logs: dbgLog.slice(-DBG_LOG_MAX), events: dbgEvents.slice(-DBG_EV_MAX),
+    blendMode: session && session.environmentBlendMode, frameRate: session && session.frameRate,
+  });
+  DBG.sentSurf = null; DBG.sentImg = null;      // (re)send geometry and image to everyone
+}
+// the image, scaled down, as JPEG bytes (sent once per image)
+function sendImage() {
+  const im = img.texture && img.texture.image;
+  if (!im || !im.width) return;
+  DBG.sentImg = img.texture;
+  const k = Math.min(1, 1024 / Math.max(im.width, im.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+  c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+  c.toBlob((b) => b && b.arrayBuffer().then((buf) => dbgSend({ type: 'img', name: img.name, aspect: img.aspect, data: buf })), 'image/jpeg', 0.85);
+}
+const m16 = (m) => Array.from(m.elements, (v) => Math.round(v * 1e5) / 1e5);
+function dbgTick(frame, ref, viewer, dt) {
+  if (dt > 0) DBG.fps += (1 / dt - DBG.fps) * 0.05;
+  if (!DBG.on || !DBG.conns.size) return;
+  const now = performance.now();
+  if (currentSurf && DBG.sentSurf !== currentSurf) {
+    DBG.sentSurf = currentSurf;
+    // plain ArrayBuffers: they survive the data channel's binary packing unchanged
+    dbgSend({ type: 'surf', positions: Float32Array.from(currentSurf.positions).buffer, pcs: Float32Array.from(currentSurf.pcs).buffer, indices: Uint32Array.from(currentSurf.indices).buffer });
+  }
+  if (img.texture && DBG.sentImg !== img.texture) sendImage();
+  if (now - DBG.lastSend < 33) return;
+  DBG.lastSend = now;
+  surface.updateMatrixWorld(true);
+  const v0 = viewer && viewer.views[0];
+  dbgSend({
+    type: 's', t: Date.now(),
+    head: viewer ? Array.from(viewer.transform.matrix) : null,
+    eye: v0 ? Array.from(v0.transform.matrix) : null, proj: v0 ? Array.from(v0.projectionMatrix) : null,
+    emulated: !!(viewer && viewer.emulatedPosition),
+    surf: m16(surface.matrixWorld), surfVisible: surface.visible && !!imgMesh,
+    center: [imgUniforms.center.value.x, imgUniforms.center.value.y], rot: imgUniforms.rot.value,
+    size: [imgUniforms.size.value.x, imgUniforms.size.value.y], opacity: imgUniforms.opacity.value,
+    vis: imgUniforms.vis.value, border: imgUniforms.border.value, height: heightOffset,
+    mode, scanTool, locked, freeMode, surfFlat, grab: !!grab, grabMode, anchor: !!anchor, resumeFind: !!resumeFind,
+    trackingResync: !!resync.pending, blinkRate, blinkOn, steady: STEADY[steadyLevel].name,
+    widthCm: Math.round(widthM * scaleFactor * 1000) / 10, imgName: img.name, fps: Math.round(DBG.fps),
+    calib: calib ? { kind: calib.kind, points: calib.pts.length, plane: calib.plane ? { c: calib.plane.c.toArray(), n: calib.plane.n.toArray() } : null } : null,
+    deskOffsetMm: Math.round(deskOffset * 1000), panelVisible: panel.visible,
+    inputs: session ? [...session.inputSources].map((s) => (s.handedness || '?') + (s.hand ? ':hand' : ':ctrl')) : [],
+  });
 }
 
 // ---------- desk calibration (the controller is the measuring tool) ----------
@@ -2087,6 +2297,7 @@ function updateCalib(frame, ref) {
 // Confirm: put the image on the measured plane
 function applyCalib(frame, ref) {
   const { c, n } = calib.plane, from = calib.from;
+  dbgEvent('calib', `Calibrated ${calib.kind === 'v' ? 'wall' : 'desk'} from ${calib.pts.length} point(s), offset ${Math.round(deskOffset * 1000)} mm`);
   endCalib();
   if (from === 'scan') {                     // Start tracing: the calibrated plane becomes the surface
     const s = flatSurface([c.x, c.y, c.z], [n.x, n.y, n.z], [headRight.x, headRight.y, headRight.z]);
@@ -2121,6 +2332,8 @@ function applyCalib(frame, ref) {
 }
 
 function onEnd() {
+  if (DBG.on || DBG.starting) stopShare();
+  dbgEvent('session', 'AR session ended');
   resumeFind = null; resumePending = false;
   setTimeout(showResumeCard, 600);
   renderer.setAnimationLoop(null);
@@ -2281,7 +2494,10 @@ function surfaceAuto(candidate) {       // apply an automatic correction only if
   surface.updateMatrixWorld(true);
   return true;
 }
-function markTrackingBreak() { resync.pending = true; resync.prev = null; resync.stable = 0; }
+function markTrackingBreak() {
+  if (!resync.pending) dbgEvent('tracking', 'Tracking break (sleep, lost tracking or reset)');
+  resync.pending = true; resync.prev = null; resync.stable = 0;
+}
 const RELOC_DIST = 0.05, RELOC_ANGLE = 0.05;   // 5 cm / ~3 degrees
 function followRelocalisation(frame, ref) {
   if (!anchor) return;
@@ -2411,6 +2627,7 @@ function updateResume(frame, ref) {
         persistAsked = true;                // this anchor is already the saved one
         resumeFind = null;
         spotMsg = 'Back where you left off'; spotMsgUntil = performance.now() + 4000;
+        dbgEvent('resume', 'Resume: saved anchor found');
         return;
       }
     }
@@ -2427,6 +2644,7 @@ function updateResume(frame, ref) {
     if (rf.anchor) try { rf.anchor.delete(); } catch {}
     setLocked(false);
     spotMsg = 'Couldn’t find where you left off — carry the image back, then Lock'; spotMsgUntil = performance.now() + 8000;
+    dbgEvent('resume', 'Resume: saved anchor NOT found (fallback)');
   }
 }
 
@@ -2479,6 +2697,7 @@ function onFrame(t, frame) {
   const viewer = frame.getViewerPose(ref);
   if (!viewer || viewer.emulatedPosition) markTrackingBreak();   // tracking lost
   if (viewer) updatePanelPose(viewer, dt);
+  dbgTick(frame, ref, viewer, dt);
   if (chip.visible) updateChip(frame, ref);
   updatePanelDrag(frame, ref);
   updateRays(frame, ref);

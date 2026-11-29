@@ -49,6 +49,7 @@
       <tr><td>sw.js</td><td>Service worker: offline cache, network-first for app files</td></tr>
       <tr><td>manifest.webmanifest, icons/</td><td>Install as an app on the headset</td></tr>
       <tr><td>docs/design.html</td><td>Software design</td></tr>
+      <tr><td>debug.html</td><td>Debug viewer: watch a headset that's sharing (camera, overlay, state, timeline, log). Uses PeerJS for the connection</td></tr>
     </table>
     <h3>Run it yourself</h3>
     <pre>git clone https://github.com/sghosh37/trace-ar
@@ -60,7 +61,7 @@ adb reverse tcp:8000 tcp:8000   # headset on USB, then open http://localhost:800
   </section>
   <section class="card">
     <h2>Licence</h2>
-    <p>Trace AR is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License v3.0, or (at your option) any later version. It comes with no warranty. See <a href="https://github.com/sghosh37/trace-ar/blob/main/LICENSE">LICENSE</a>. three.js (MIT License) is loaded from the jsDelivr CDN at run time.</p>
+    <p>Trace AR is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License v3.0, or (at your option) any later version. It comes with no warranty. See <a href="https://github.com/sghosh37/trace-ar/blob/main/LICENSE">LICENSE</a>. three.js and PeerJS (both MIT License) are loaded from the jsDelivr CDN at run time.</p>
   </section>
   <div class="cards">
     <a href="guide.html"><b>How to use it</b><span>Quick start, surface selection, locking, Resume and controller shortcuts.</span></a>
